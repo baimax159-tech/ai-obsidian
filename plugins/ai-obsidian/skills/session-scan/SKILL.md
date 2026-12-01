@@ -19,11 +19,11 @@ metadata:
 
 - 日期：默认当前本地日期；用户指定时使用指定值。
 - 时区：优先采用用户指定时区；Windows 缺 IANA tzdata 时使用固定偏移，如 `+08:00`。
-- 宿主：默认只扫描 Codex；需要其他宿主时显式增加 `--host claude|dsh|pi`，避免多宿主重复证据污染任务归纳。
+- 宿主：按用户指定来源传 `--host codex|claude|dsh|pi` 或该宿主的会话目录。未指定时，只在能确定当前宿主且扫描器支持它时选择当前宿主；否则先确认来源，不自动扫描其他宿主。
 - 内容范围：默认 `development`，只保留开发相关会话；只有用户明确要求排查完整原始范围时才使用 `all`。
 - 输出：默认只在聊天中返回工作内容；只有用户明确要求保存原始证据时才使用 `--output`。
 
-默认目录（仅启用 Codex）：
+各宿主的默认目录（仅扫描选中的宿主）：
 
 ```text
 ~/.claude/projects
@@ -32,7 +32,7 @@ metadata:
 ~/.pi/agent/sessions
 ```
 
-Claude Code 只读取项目目录根级主会话 JSONL，不递归合并 `subagents/*.jsonl` 正文。Codex 递归读取 `sessions/YYYY/MM/DD/*.jsonl`；默认不扫描 `archived_sessions`。DeepSeek Harness 读取 `<dsh>/<project-dir>/<session-dir>/session.jsonl` 与 `session.jsonl.zstd`；zstd 文件运行时逐帧解码（需 `node:zlib` 提供 zstd），解码失败只报告诊断不中止。pi 递归读取配置 session root 下的 `*.jsonl`，优先使用 `--pi-sessions-root`、`PI_CODING_AGENT_SESSION_DIR` 或 `PI_CODING_AGENT_DIR/sessions`。
+Claude Code 只读取项目目录根级主会话 JSONL，不递归合并 `subagents/*.jsonl` 正文。Codex 递归读取 `sessions/YYYY/MM/DD/*.jsonl`；默认不扫描 `archived_sessions`。DeepSeek Harness 读取 `<dsh>/<project-dir>/<session-dir>/` 下按 `session[.v<N>].jsonl[.zstd]` 命名的会话文件（含版本化命名，如 `session.v4.jsonl.zstd`）；zstd 文件运行时逐帧解码（需 `node:zlib` 提供 zstd），解码失败只报告诊断不中止。pi 递归读取配置 session root 下的 `*.jsonl`，优先使用 `--pi-sessions-root`、`PI_CODING_AGENT_SESSION_DIR` 或 `PI_CODING_AGENT_DIR/sessions`。
 
 不要用文件修改时间判断日期。逐条把 transcript `timestamp` 转为目标时区后筛选。
 
@@ -40,13 +40,14 @@ Claude Code 只读取项目目录根级主会话 JSONL，不递归合并 `subage
 
 从已安装插件中的 `skills/session-scan` 目录获取 `<skill-base-dir>`，不要假定当前工作目录就是 Skill 目录。无法可靠确定时停止并要求提供插件安装路径，不猜测路径。
 
-执行默认 Codex 扫描：
+扫描指定宿主（以下以 Claude Code 为例）：
 
 ```bash
 node "<skill-base-dir>/scripts/scan_sessions.mjs" \
   --date YYYY-MM-DD \
   --timezone +08:00 \
-  --scope development
+  --scope development \
+  --host claude
 ```
 
 需要扩展宿主时显式指定，可重复：
@@ -176,7 +177,7 @@ git log --since="<start>" --until="<end>" --oneline
 
 | 场景 | 处理 |
 | --- | --- |
-| 默认宿主目录不存在 | 跳过该宿主；默认 Codex 目录不存在时报告未发现 source |
+| 所选宿主的默认目录不存在 | 跳过该宿主并报告未发现来源 |
 | 显式目录不存在 | 停止并报告具体路径错误 |
 | 扫描结果为空 | 核对时区、目录、跨日和追加状态，不断言无工作 |
 | 输出文件已存在 | 停止并确认覆盖授权；明确同意后才使用 `--force` |

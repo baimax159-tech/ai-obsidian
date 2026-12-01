@@ -25,12 +25,12 @@
 ### DeepSeek Harness
 
 ```text
-~/.dsh/sessions/<project-dir>/<session-dir>/session.jsonl[.zstd]
+~/.dsh/sessions/<project-dir>/<session-dir>/session[.v<N>].jsonl[.zstd]
 ```
 
-只在 project 目录下直接、仅按固定文件名 `session.jsonl` 或 `session.jsonl.zstd` 发现会话文件。`session.jsonl.zstd` 是标准 Zstandard 帧拼接（首帧只含 header 行，其后为追加帧）；读取时逐帧解压后合并为逻辑 JSONL。一个 root 只属于一种编码，发现时优先识别 `.jsonl.zstd`，否则回落到 `.jsonl`。
+只在 project 目录下直接、按文件名模式 `session[.v<N>].jsonl[.zstd]` 发现会话文件：DSH 会随格式演进给会话文件加版本号（如 `session.v4.jsonl.zstd`），同一 session 目录存在多个候选时取「版本号最高、同版本压缩优先」的一个。`.jsonl.zstd` 是标准 Zstandard 帧拼接（首帧只含 header 行，其后为追加帧）；读取时逐帧解压后合并为逻辑 JSONL。一个 root 只属于一种编码，发现时优先识别 `.jsonl.zstd`，否则回落到 `.jsonl`。
 
-默认调用只尝试 Codex 宿主目录；通过 `--host claude`、`--host dsh` 或 `--host pi` 显式扩展。缺失的默认目录直接跳过。用户显式指定但不存在的目录属于参数错误。
+CLI 要求 `--host` 或显式会话目录，不默认选择宿主。缺失的默认目录直接跳过。用户显式指定但不存在的目录属于参数错误。
 
 ## 会话标识
 

@@ -1,7 +1,7 @@
 {
   "name": "ai-obsidian",
-  "version": "3.2.1",
-  "description": "Obsidian workflow toolkit for vault setup, task management, reporting, research, and Codex session scanning",
+  "version": "3.3.0",
+  "description": "Obsidian workflow toolkit for vault setup, task management, reporting, research, and multi-host session scanning.",
   "author": {
     "name": "baimax",
     "email": "baimax159@gmail.com"
@@ -16,14 +16,12 @@
     "worklog",
     "markdown",
     "research",
-    "codex",
     "session-scan"
   ],
-  "skills": "./skills/",
   "interface": {
     "displayName": "Forge Obsidian",
     "shortDescription": "Manage Obsidian work and scan coding sessions.",
-    "longDescription": "Obsidian skills for vault initialization, Markdown task management, work reports, open-source research, and evidence-based Codex session scanning.",
+    "longDescription": "Obsidian skills for vault initialization, Markdown task management, work reports, open-source research, and evidence-based scanning across supported coding-session hosts.",
     "developerName": "Max Bai",
     "category": "Productivity",
     "capabilities": [
@@ -32,7 +30,7 @@
     "defaultPrompt": [
       "Set up this folder as an Obsidian work vault.",
       "Create a work report from this project's Obsidian tasks.",
-      "Scan yesterday's Codex sessions and summarize the work evidence."
+      "Scan recent coding sessions and summarize the work evidence."
     ]
   }
 }

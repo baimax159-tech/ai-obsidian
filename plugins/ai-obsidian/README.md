@@ -1,6 +1,6 @@
 # ai-obsidian — Obsidian 工作流
 
-面向 Codex 的 Obsidian 任务管理、报告、知识库初始化、开源调研与编码会话扫描插件。
+提供 Obsidian 任务管理、报告、知识库初始化、开源调研与编码会话扫描。
 
 ## Skill
 
@@ -13,6 +13,4 @@
 
 ## 安装
 
-```bash
-codex plugin add ai-obsidian@ai-obsidian
-```
+按仓库根目录的说明生成对应宿主的安装包，再安装 `ai-obsidian`。可安装插件的宿主与会话扫描器支持的日志来源是两个独立范围。

@@ -13,6 +13,8 @@ export const SCHEMA_VERSION = "session-scan/v2";
 export const REDACTED = "<redacted>";
 export const DSH_SESSION_FILE = "session.jsonl";
 export const DSH_SESSION_ZSTD_FILE = "session.jsonl.zstd";
+// DeepSeek Harness versions its session file name as the format evolves (for example session.v4.jsonl.zstd).
+export const DSH_SESSION_FILE_PATTERN = /^session(?:\.v(\d+))?\.jsonl(\.zstd)?$/;
 export const DSH_CHUNK_ROW_TYPES = new Set(["text-chunks", "reasoning-chunks", "tool-call-chunks"]);
 export const DSH_ZSTD_MAGIC = 4247762216; // 0xFD2FB528 little-endian
 export const DSH_HAS_ZSTD = typeof zlib.zstdDecompressSync === "function";
@@ -158,7 +160,7 @@ options:
                         pi sessions root (usually ~/.pi/agent/sessions);
                         repeatable
   --host HOST            Host to scan: codex, claude, dsh or pi; repeatable.
-                         With no roots or host, defaults to codex only.
+                         Required unless an explicit session root selects a host.
   --scope {development,all}
                         Scan development-related sessions only (default), or
                         retain all matched sessions
@@ -291,6 +293,13 @@ function discoverCodexFiles(discovered, root, sessionRoot) {
   }
 }
 
+function dshSessionRank(name) {
+  const match = DSH_SESSION_FILE_PATTERN.exec(name);
+  const version = Number(match?.[1] ?? 0);
+  const compressed = match?.[2] ? 1 : 0;
+  return version * 2 + compressed;
+}
+
 function discoverDshFiles(discovered, root) {
   // DeepSeek Harness layout: <root>/<project-dir>/<session-dir>/session.jsonl[.zstd]
   for (const projectEntry of sortedDirectoryEntries(root)) {
@@ -299,21 +308,15 @@ function discoverDshFiles(discovered, root) {
     for (const sessionEntry of sortedDirectoryEntries(projectDir)) {
       if (!sessionEntry.isDirectory()) continue;
       const sessionDir = path.join(projectDir, sessionEntry.name);
-      const zstdPath = path.join(sessionDir, DSH_SESSION_ZSTD_FILE);
-      const jsonlPath = path.join(sessionDir, DSH_SESSION_FILE);
-      if (fs.existsSync(zstdPath) && fs.statSync(zstdPath).isFile()) {
-        addTranscript(discovered, zstdPath, {
-          host: "dsh",
-          sessionRoot: projectDir,
-          sourceKind: "dsh-sessions-root",
-        });
-      } else if (fs.existsSync(jsonlPath) && fs.statSync(jsonlPath).isFile()) {
-        addTranscript(discovered, jsonlPath, {
-          host: "dsh",
-          sessionRoot: projectDir,
-          sourceKind: "dsh-sessions-root",
-        });
-      }
+      const candidates = sortedDirectoryEntries(sessionDir)
+        .filter((entry) => entry.isFile() && DSH_SESSION_FILE_PATTERN.test(entry.name))
+        .sort((left, right) => dshSessionRank(right.name) - dshSessionRank(left.name));
+      if (candidates.length === 0) continue;
+      addTranscript(discovered, path.join(sessionDir, candidates[0].name), {
+        host: "dsh",
+        sessionRoot: projectDir,
+        sourceKind: "dsh-sessions-root",
+      });
     }
   }
 }
@@ -1162,7 +1165,7 @@ export function readRecords(source, timezone, maxText) {
   const before = fs.statSync(source.path, { bigint: true });
   const buffer = fs.readFileSync(source.path);
   let content;
-  if (host === "dsh" && source.path.endsWith(DSH_SESSION_ZSTD_FILE)) {
+  if (host === "dsh" && source.path.endsWith(".jsonl.zstd")) {
     if (!DSH_HAS_ZSTD) {
       diagnostics.push({
         kind: "dsh-zstd-unavailable",
@@ -2262,6 +2265,7 @@ export function parseArgs(argv) {
   if (args.claude_projects_root.length > 0 && args.claude_session_root.length > 0) {
     throw new Error("argument --claude-session-root/--session-root: not allowed with argument --claude-projects-root/--projects-root");
   }
+  if (selectedHosts(args).size === 0) throw new Error("specify --host or a session root");
   args.projects_root = args.claude_projects_root;
   args.session_root = args.claude_session_root;
   return args;
@@ -2274,7 +2278,7 @@ export function selectedHosts(args) {
   if (args.codex_sessions_root.length > 0) explicit.add("codex");
   if (args.dsh_sessions_root.length > 0) explicit.add("dsh");
   if (args.pi_sessions_root.length > 0) explicit.add("pi");
-  return explicit.size > 0 ? explicit : new Set(["codex"]);
+  return explicit;
 }
 
 function printCliError(message) {
