@@ -1,6 +1,6 @@
 {
   "name": "ai-obsidian",
-  "version": "3.4.2",
+  "version": "3.4.3",
   "description": "Obsidian workflow toolkit for vault setup, task management, reporting, PMS report sync, research, and multi-host session scanning.",
   "author": {
     "name": "baimax",

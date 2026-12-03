@@ -7,7 +7,7 @@ Claude Code 与 Codex 通过各自的插件管理器安装和更新同一仓库�
 
 | 插件 | 版本 | 说明 |
 | --- | --- | --- |
-| `ai-obsidian` | `3.4.2` | Obsidian workflow toolkit for vault setup, task management, reporting, PMS report sync, research, and multi-host session scanning. |
+| `ai-obsidian` | `3.4.3` | Obsidian workflow toolkit for vault setup, task management, reporting, PMS report sync, research, and multi-host session scanning. |
 
 ## 安装
 

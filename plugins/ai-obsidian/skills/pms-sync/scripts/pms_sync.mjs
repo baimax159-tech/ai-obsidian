@@ -280,10 +280,14 @@ function validateWeeklyTable(html) {
   };
   for (const token of html.matchAll(/<[^>]*>/g)) {
     checkText(html.slice(offset, token.index)); offset = token.index + token[0].length;
-    const match = /^<(\/?)([a-z]+)(?: rowspan="([1-9]\d*)")?\s*(\/?)>$/i.exec(token[0]);
-    if (!match) throw new Error('周报 HTML 只允许报告标签和项目 rowspan，不允许脚本、样式或其他属性。');
-    const [, closing, rawName, span, selfClosing] = match; const name = rawName.toLowerCase();
-    if (!Object.hasOwn(parents, name) || (span && (name !== 'td' || closing)) || (selfClosing && name !== 'br')) throw new Error('周报 HTML 标签或合并属性无效。');
+    const match = /^<(\/?)([a-z]+)((?:\s+(?:rowspan="[1-9]\d*"|style="[^"]*"))*)\s*(\/?)>$/i.exec(token[0]);
+    if (!match) throw new Error('周报 HTML 只允许报告标签、rowspan 和内联样式，不允许脚本或事件属性。');
+    const [, closing, rawName, rawAttrs, selfClosing] = match; const name = rawName.toLowerCase();
+    const entries = [...rawAttrs.matchAll(/\s+(rowspan|style)="([^"]*)"/gi)].map(item => [item[1].toLowerCase(), item[2]]);
+    const attrs = new Map(entries);
+    if (attrs.size !== entries.length || (closing && attrs.size) || !Object.hasOwn(parents, name)
+        || (attrs.has('rowspan') && name !== 'td') || (selfClosing && name !== 'br')) throw new Error('周报 HTML 标签或合并属性无效。');
+    if (/[\\<>@]|\/\*|url\s*\(|expression\s*\(|(?:https?|javascript|vbscript)\s*:|(?:behavior|-moz-binding)\s*:/i.test(attrs.get('style') || '')) throw new Error('周报 HTML 样式不能包含外部资源或可执行内容。');
     if (closing) {
       if (name === 'br' || stack.pop() !== name) throw new Error('周报 HTML 标签未正确闭合。');
     } else {
