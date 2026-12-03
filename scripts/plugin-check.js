@@ -4,7 +4,7 @@
 const fs = require('fs');
 const path = require('path');
 const { isDeepStrictEqual } = require('util');
-const { adapters, marketplace } = require('../.adapters');
+const { adapters, marketplace, mcpConfig, repositoryHosts, repositoryManifest } = require('../.adapters');
 
 const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'target', 'build', 'test', 'tests', '__tests__']);
 const TEXT_EXT = new Set(['.md', '.json', '.mjs', '.js', '.cjs', '.txt', '.yml', '.yaml', '.sh', '.mts', '.ts']);
@@ -35,8 +35,16 @@ function check(root, adapter) {
     } catch (error) { errors.push(`${path.relative(root, file)}: ${error.message}`); }
   };
   if (!names.length) errors.push('plugins directory must contain at least one plugin');
+  const repository = adapter === adapters.source;
+  const native = repository ? repositoryHosts.map(host => adapters[host]) : [];
   for (const host of Object.values(adapters)) {
-    if (host !== adapter && host.marketplace && fs.existsSync(path.join(root, host.marketplace))) errors.push(`unexpected marketplace: ${host.marketplace}`);
+    if (host !== adapter && !native.includes(host) && host.marketplace && fs.existsSync(path.join(root, host.marketplace))) errors.push(`unexpected marketplace: ${host.marketplace}`);
+  }
+  if (repository) for (const host of native) {
+    const catalog = read(path.join(root, host.marketplace));
+    if (catalog && (!text(catalog.name) || !isDeepStrictEqual(catalog, marketplace(host, { marketplaceName: catalog.name, owner: catalog.owner }, names)))) errors.push(`${host.marketplace}: invalid native marketplace`);
+    const descriptor = read(path.join(root, 'distribution.json'));
+    if (descriptor && catalog && (catalog.name !== descriptor.marketplaceName || !isDeepStrictEqual(catalog, marketplace(host, descriptor, names)))) errors.push(`${host.marketplace}: distribution identity mismatch`);
   }
   if (adapter?.marketplace) {
     const catalog = read(path.join(root, adapter.marketplace));
@@ -49,7 +57,7 @@ function check(root, adapter) {
     const plugin = path.join(root, 'plugins', name);
     const manifestName = adapter?.manifest || 'plugin.json';
     for (const file of new Set(Object.values(adapters).map(host => host.manifest))) {
-      if (file !== manifestName && fs.existsSync(path.join(plugin, file))) errors.push(`${name}: unexpected manifest ${file}`);
+      if (file !== manifestName && !native.some(host => host.manifest === file) && fs.existsSync(path.join(plugin, file))) errors.push(`${name}: unexpected manifest ${file}`);
     }
     const manifest = read(path.join(plugin, manifestName));
     const skills = directories(path.join(plugin, 'skills'));
@@ -61,12 +69,24 @@ function check(root, adapter) {
     }
     const mcpFile = path.join(plugin, adapter?.mcp || '.mcp.json');
     const hasMcp = fs.existsSync(mcpFile);
+    if (repository) {
+      if (fs.existsSync(path.join(plugin, '.mcp.json'))) errors.push(`${name}: implicit .mcp.json would conflict with native host configurations`);
+      for (const host of repositoryHosts) {
+        const actual = read(path.join(plugin, adapters[host].manifest));
+        if (manifest && actual && !isDeepStrictEqual(actual, repositoryManifest(host, manifest, hasMcp))) errors.push(`${name}: native ${host} manifest differs from shared metadata`);
+        const file = path.join(plugin, `.mcp.${host}.json`);
+        if (hasMcp) {
+          const shared = read(mcpFile); const config = read(file);
+          if (shared && config && !isDeepStrictEqual(config, mcpConfig(adapters[host], shared))) errors.push(`${name}: native ${host} MCP config differs from shared source`);
+        } else if (fs.existsSync(file)) errors.push(`${name}: unexpected native MCP config ${host}`);
+      }
+    }
     if (manifest) {
       if (manifest.name !== name) errors.push(`${name}: manifest name must match directory name`);
       if (!semver.test(manifest.version || '')) errors.push(`${name}: manifest version must use strict semver`);
       if (!text(manifest.description)) errors.push(`${name}: manifest description is required`);
       if (adapter !== adapters.antigravity && !text(manifest.author?.name)) errors.push(`${name}: manifest author.name is required`);
-      if (!adapter || adapter === adapters.codex) {
+      if (!adapter || adapter === adapters.codex || repository) {
         for (const field of ['displayName', 'shortDescription', 'longDescription', 'developerName', 'category']) {
           if (!text(manifest.interface?.[field])) errors.push(`${name}: interface.${field} is required`);
         }

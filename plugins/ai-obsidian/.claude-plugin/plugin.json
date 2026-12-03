@@ -1,0 +1,22 @@
+{
+  "name": "ai-obsidian",
+  "version": "3.4.1",
+  "description": "Obsidian workflow toolkit for vault setup, task management, reporting, PMS report sync, research, and multi-host session scanning.",
+  "author": {
+    "name": "baimax",
+    "email": "baimax159@gmail.com"
+  },
+  "homepage": "https://github.com/baimax159-tech/ai-obsidian",
+  "repository": "https://github.com/baimax159-tech/ai-obsidian",
+  "license": "MIT",
+  "keywords": [
+    "obsidian",
+    "task-management",
+    "report",
+    "worklog",
+    "markdown",
+    "research",
+    "session-scan",
+    "pms-sync"
+  ]
+}

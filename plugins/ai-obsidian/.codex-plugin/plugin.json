@@ -1,0 +1,38 @@
+{
+  "name": "ai-obsidian",
+  "version": "3.4.1",
+  "description": "Obsidian workflow toolkit for vault setup, task management, reporting, PMS report sync, research, and multi-host session scanning.",
+  "author": {
+    "name": "baimax",
+    "email": "baimax159@gmail.com"
+  },
+  "homepage": "https://github.com/baimax159-tech/ai-obsidian",
+  "repository": "https://github.com/baimax159-tech/ai-obsidian",
+  "license": "MIT",
+  "keywords": [
+    "obsidian",
+    "task-management",
+    "report",
+    "worklog",
+    "markdown",
+    "research",
+    "session-scan",
+    "pms-sync"
+  ],
+  "interface": {
+    "displayName": "Forge Obsidian",
+    "shortDescription": "Manage Obsidian work and scan coding sessions.",
+    "longDescription": "Obsidian skills for vault initialization, Markdown task management, work reports, confirmed daily/weekly report synchronization to PMS, open-source research, and evidence-based scanning across supported coding-session hosts.",
+    "developerName": "Max Bai",
+    "category": "Productivity",
+    "capabilities": [
+      "Write"
+    ],
+    "defaultPrompt": [
+      "Set up this folder as an Obsidian work vault.",
+      "Create a work report from this project's Obsidian tasks.",
+      "Scan recent coding sessions and summarize the work evidence."
+    ]
+  },
+  "skills": "./skills/"
+}

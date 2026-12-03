@@ -1,0 +1,16 @@
+{
+  "name": "ai-obsidian",
+  "owner": {
+    "name": "baimax",
+    "email": "baimax159@gmail.com"
+  },
+  "metadata": {
+    "description": "agent-forge Claude Code plugin marketplace"
+  },
+  "plugins": [
+    {
+      "name": "ai-obsidian",
+      "source": "./plugins/ai-obsidian"
+    }
+  ]
+}

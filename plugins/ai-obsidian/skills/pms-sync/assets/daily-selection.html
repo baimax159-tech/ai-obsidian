@@ -1,0 +1,115 @@
+<section id="__PMS_ROOT__" aria-label="日报同步多选">
+  <h2>__PMS_DATE__ 日报</h2>
+  <div class="text-small text-muted">PMS 日报项目 __PMS_PROJECT__ · 勾选后可编辑，仅用于本次同步，不改源日报。</div>
+  <form aria-label="选择完整日报记录">
+    <div class="pms-records">
+      __PMS_RECORDS__
+    </div>
+    <div class="viz-row">
+      <button class="btn btn-primary" type="submit" disabled>同步所选项</button>
+      <button class="btn" type="button" data-action="cancel">取消同步</button>
+      <span class="text-small text-muted" role="status" aria-live="polite">未选择</span>
+    </div>
+  </form>
+</section>
+<style>
+  #__PMS_ROOT__ { display: grid; gap: calc(var(--font-size-base) * .75); }
+  #__PMS_ROOT__ form { display: grid; gap: calc(var(--font-size-base) * 1.25); }
+  #__PMS_ROOT__ .pms-records { display: grid; gap: calc(var(--font-size-base) * 1.25); }
+  #__PMS_ROOT__ .pms-record { display: grid; gap: calc(var(--font-size-base) * .5); }
+</style>
+<script>
+(() => {
+  const data = __PMS_DATA__;
+  const root = document.getElementById('__PMS_ROOT__');
+  const form = root.querySelector('form');
+  const checks = [...root.querySelectorAll('input[type="checkbox"]')];
+  const editors = [...root.querySelectorAll('textarea')];
+  const submit = root.querySelector('button[type="submit"]');
+  const cancel = root.querySelector('[data-action="cancel"]');
+  const status = root.querySelector('[role="status"]');
+  let busy = false;
+  let submitted = false;
+  let changedLocally = false;
+  const selected = () => data.items.flatMap((item, index) => checks[index].checked ? [{ id: item.id, original_text: item.text, text: editors[index].value.trim() }] : []);
+  function resizeEditors() {
+    for (const editor of editors) if (!editor.hidden) { editor.style.height = 'auto'; editor.style.height = editor.scrollHeight + 'px'; }
+  }
+  function update() {
+    const items = selected();
+    submit.disabled = busy || submitted || !items.length || items.some(item => !item.text);
+    cancel.disabled = busy;
+    checks.forEach((input, index) => {
+      input.disabled = busy;
+      editors[index].hidden = !input.checked;
+      editors[index].disabled = busy || !input.checked;
+    });
+    resizeEditors();
+  }
+  function restore(saved) {
+    if (!saved || saved.date !== data.date || saved.source_sha256 !== data.source_sha256 || saved.project_url !== data.project_url || !Array.isArray(saved.selected_ids)) return;
+    for (const input of checks) input.checked = saved.selected_ids.includes(Number(input.value));
+    data.items.forEach((item, index) => { editors[index].value = typeof saved.edits?.[item.id] === 'string' ? saved.edits[item.id] : item.text; });
+    status.textContent = selected().length ? `已选 ${selected().length} 条` : '未选择';
+    update();
+  }
+  function remember() {
+    if (typeof window.openai?.setWidgetState === 'function') {
+      const state = { modelContent: { date: data.date, project_url: data.project_url, source_sha256: data.source_sha256, selected_ids: selected().map(item => item.id),
+        edits: Object.fromEntries(data.items.flatMap((item, index) => editors[index].value !== item.text ? [[item.id, editors[index].value]] : [])) }, privateContent: null };
+      if (new TextEncoder().encode(JSON.stringify(state)).length > 16000) { status.textContent = '编辑较长，请保持窗口；提交仍使用完整内容。'; return; }
+      window.openai.setWidgetState(state).catch(() => {});
+    }
+  }
+  function changed() {
+    changedLocally = true;
+    submitted = false;
+    const items = selected();
+    status.textContent = items.some(item => !item.text) ? '已勾选的日报不能为空。' : items.length ? `已选 ${items.length} 条` : '未选择';
+    update(); remember();
+  }
+  for (const input of checks) input.addEventListener('change', changed);
+  for (const editor of editors) editor.addEventListener('input', changed);
+  window.addEventListener('resize', resizeEditors);
+  window.addEventListener('openai:set_globals', event => {
+    const saved = event.detail?.globals?.widgetState;
+    if (!busy && !changedLocally) restore(saved?.modelContent ?? saved);
+  });
+  const initial = window.openai?.widgetState;
+  restore(initial?.modelContent ?? initial);
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    const items = selected();
+    if (busy || submitted || !items.length || items.some(item => !item.text)) return;
+    if (typeof window.openai?.sendFollowUpMessage !== 'function') {
+      status.textContent = '当前宿主无法提交选择，尚未写入 PMS。'; return;
+    }
+    busy = true; update();
+    try {
+      await window.openai.sendFollowUpMessage({
+        title: `确认同步 ${items.length} 条日报到 PMS 项目 ${data.project_id}`,
+        prompt: '请使用 pms-sync 技能，将我勾选并编辑确认的以下日报记录同步到 PMS；original_text 为源原文，text 为本次确认的同步内容。\n'
+          + JSON.stringify({ date: data.date, source_file: data.source_file, source_sha256: data.source_sha256, project_url: data.project_url, selected_items: items }, null, 2)
+          + '\n将以上 JSON 原样保存为本批临时选择文件，使用 preview --selection 校验源文件 hash、original_text 和目标配置；text 是用户编辑，不与源原文混淆。仅用所选条目的 text 替换当天格，不反写 Obsidian 源日报，其他日期保留；本周不存在则创建周表。变化时停止；预览复查后才能应用。PMS 身份授权仍按原流程取得，不自动绕过。',
+      });
+      submitted = true; status.textContent = '已提交选择，等待同步结果。';
+    } catch { status.textContent = '尚未提交选择，可保留勾选后重试。'; }
+    finally { busy = false; update(); }
+  });
+  cancel.addEventListener('click', async () => {
+    if (busy) return;
+    changedLocally = true;
+    if (typeof window.openai?.sendFollowUpMessage !== 'function') {
+      for (const input of checks) input.checked = false;
+      status.textContent = '已取消本次选择，尚未写入 PMS。'; remember(); update(); return;
+    }
+    busy = true; update();
+    try {
+      await window.openai.sendFollowUpMessage({ title: '取消本次日报同步', prompt: `取消 ${data.date} 日报到 PMS 项目 ${data.project_id} 的本次同步，不写入 PMS。` });
+      for (const input of checks) input.checked = false;
+      submitted = false; remember(); status.textContent = '已取消同步，原始日报保留。';
+    } catch { status.textContent = '取消尚未提交，未发起新的 PMS 写入。'; }
+    finally { busy = false; update(); }
+  });
+})();
+</script>

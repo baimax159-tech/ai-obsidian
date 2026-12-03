@@ -3,9 +3,9 @@
 const commonFields = ['name', 'version', 'description', 'author', 'homepage', 'repository', 'license', 'keywords'];
 const adapters = {
   source: {
-    manifest: 'plugin.json', marketplace: null, mcp: '.mcp.json', root: 'PLUGIN_ROOT',
+    manifest: 'plugin.json', marketplace: null, mcp: 'mcp.source.json', root: 'PLUGIN_ROOT',
     plugin: meta => ({ ...meta }),
-    instructions: '本仓库保存宿主无关的插件源码；用户安装时再按目标宿主生成原生分发包。',
+    instructions: '共享插件源码同时提供 Claude Code 与 Codex 原生 Marketplace；其他宿主可按需生成本地适配包。',
     skill: (plugin, skill) => `${plugin}:${skill}`,
   },
   codex: {
@@ -74,4 +74,12 @@ function mcpConfig(adapter, config) {
   }])) };
 }
 
-module.exports = { adapters, pluginManifest, marketplace, mcpConfig };
+// Native repository entries share one plugin directory, but never a host-default MCP file.
+const repositoryHosts = ['codex', 'claude'];
+function repositoryManifest(host, meta, hasMcp) {
+  const manifest = pluginManifest(adapters[host], meta, hasMcp);
+  if (hasMcp) manifest.mcpServers = `./.mcp.${host}.json`;
+  return manifest;
+}
+
+module.exports = { adapters, pluginManifest, marketplace, mcpConfig, repositoryHosts, repositoryManifest };

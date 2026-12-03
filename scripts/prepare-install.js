@@ -48,10 +48,10 @@ function prepareInstall(root, host) {
     for (const name of names) {
       const source = path.join(root, 'plugins', name); const dest = path.join(staged, 'plugins', name);
       walk(source, (file, parts, entry) => {
-        if (!entry.isFile() || ['plugin.json', '.mcp.json'].includes(parts.join('/'))) return;
+        if (!entry.isFile() || ['plugin.json', 'mcp.source.json', '.mcp.codex.json', '.mcp.claude.json'].includes(parts.join('/')) || /^\.(?:codex|claude)-plugin$/.test(parts[0])) return;
         const out = path.join(dest, ...parts); fs.mkdirSync(path.dirname(out), { recursive: true }); fs.copyFileSync(file, out);
       });
-      const mcpFile = path.join(source, '.mcp.json'); const hasMcp = fs.existsSync(mcpFile);
+      const mcpFile = path.join(source, 'mcp.source.json'); const hasMcp = fs.existsSync(mcpFile);
       writeJson(dest, adapter.manifest, pluginManifest(adapter, readJson(path.join(source, 'plugin.json')), hasMcp));
       if (hasMcp) writeJson(dest, adapter.mcp, mcpConfig(adapter, readJson(mcpFile)));
       for (const skill of fs.readdirSync(path.join(dest, 'skills'), { withFileTypes: true }).filter(entry => entry.isDirectory())) {

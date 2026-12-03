@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Read-only evidence preparation, not an AI report generator or semantic quality judge.
 import path from 'node:path';
+import fs from 'node:fs';
 import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { indexTasks } from './index_tasks.mjs';
@@ -22,6 +23,10 @@ export function collectWeeklyContext(root, day, asOf = new Date(Date.now() + 8 *
   const cutoff = asOf < end ? asOf : end;
   if (cutoff < start) throw new Error('目标周尚未开始，不能生成未来工作事实。');
   const index = indexTasks(root);
+  const plan = path.join(index.vault_root, '任务', day.slice(0, 4), '计划中.md');
+  const headings = fs.existsSync(plan) ? [...fs.readFileSync(plan, 'utf8').matchAll(/^##\s+(.+?)\s*$/gm)].map(match => match[1]) : [];
+  const project_order = [...new Set([...headings, ...index.tasks.map(task => task.project)].filter(Boolean))];
+  const projectRanks = new Map(project_order.map((project, rank) => [project, rank]));
   const key = (file, line) => file + ':' + line;
   const byLocation = new Map(index.tasks.map(task => [key(task.file, task.line), task]));
   const parents = new Set(index.tasks.filter(task => task.parent_line).map(task => key(task.file, task.parent_line)));
@@ -66,7 +71,9 @@ export function collectWeeklyContext(root, day, asOf = new Date(Date.now() + 8 *
       if (!container && ['/', '?'].includes(task.status) && (!task.start_date || task.start_date <= cutoff)) background.push(record(task, []));
     }
   }
-  return { schema: 'task-hub/weekly-context/v1', vault_root: index.vault_root, period: { start, end, cutoff },
+  const byProject = (a, b) => (projectRanks.get(a.project) ?? project_order.length) - (projectRanks.get(b.project) ?? project_order.length);
+  candidates.sort(byProject); background.sort(byProject);
+  return { schema: 'task-hub/weekly-context/v1', vault_root: index.vault_root, period: { start, end, cutoff }, project_order,
     counts: { indexed_tasks: index.tasks.length, candidates: candidates.length, background: background.length },
     candidates, background, warnings };
 }
