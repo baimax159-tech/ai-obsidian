@@ -2,18 +2,20 @@ import fs from "node:fs";
 import crypto from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { pathIsWithin } from "./scan_sessions.mjs";
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const EVIDENCE_LEVELS = new Set([
-  "verified_complete",
+  "verified_change",
+  "recorded",
   "landed_unverified",
   "attempted_unconfirmed",
   "blocked",
   "discussion_only",
 ]);
-const TASK_STATES = new Set(["completed", "in_progress", "blocked", "not_started", "skip"]);
+const TASK_STATES = new Set(["needs_review", "completed", "in_progress", "blocked", "not_started", "skip"]);
 
-export const HANDOFF_SCHEMA_VERSION = "session-scan/handoff/v1";
+export const HANDOFF_SCHEMA_VERSION = "session-scan/handoff/v2";
 
 const FAILURE_STATUSES = new Set([
   "failed",
@@ -29,16 +31,14 @@ function stableId(projectPath, sessionKey, title) {
 }
 
 function classifyEvidence(evidence) {
-  const all = [...evidence.file_changes, ...evidence.tests, ...evidence.commits];
-  if (all.some((item) => FAILURE_STATUSES.has(item.status))) {
-    return { evidence_level: "attempted_unconfirmed", task_state: "blocked" };
-  }
   const landed = evidence.file_changes.some((item) => item.status === "observed_applied")
     || evidence.commits.some((item) => item.status === "success");
   const verified = landed && evidence.tests.some((item) => item.status === "passed");
-  if (verified) return { evidence_level: "verified_complete", task_state: "completed" };
-  if (landed) return { evidence_level: "landed_unverified", task_state: "in_progress" };
-  return { evidence_level: "discussion_only", task_state: "skip" };
+  if (verified) return "verified_change";
+  if (landed) return "landed_unverified";
+  if (evidence.tool_actions.some(item => FAILURE_STATUSES.has(item.status))) return "attempted_unconfirmed";
+  if (evidence.assistant_messages.length || evidence.decisions.length || evidence.tool_actions.length) return "recorded";
+  return "discussion_only";
 }
 
 function workstreamTitle(request) {
@@ -47,7 +47,7 @@ function workstreamTitle(request) {
   if (typeof text === "string" && text.trim()) {
     return text.trim().split(/\r?\n/, 1)[0].slice(0, 120);
   }
-  return "开发修改（需确认目标）";
+  return "工作事项（需结合上下文整理）";
 }
 
 function requestText(request) {
@@ -94,7 +94,7 @@ function evidenceForSpans(session, spans) {
     .filter((action) => typeof action.tool_use_id === "string")
     .map((action) => [action.tool_use_id, action.line]));
   const evidenceFields = ["decisions", "file_changes", "tests", "commits"];
-  const perSpan = spans.map((span) => ({ human_requests: [], decisions: [], file_changes: [], tests: [], commits: [] }));
+  const perSpan = spans.map(() => ({ human_requests: [], decisions: [], file_changes: [], tests: [], commits: [], assistant_messages: [], tool_actions: [] }));
   const addByLine = (field, item) => {
     const line = Number.isInteger(item.line) ? item.line : actionLines.get(item.tool_use_id);
     const span = spanForLine(spans, line);
@@ -108,13 +108,35 @@ function evidenceForSpans(session, spans) {
   for (const field of evidenceFields) {
     for (const item of session[field] || []) addByLine(field, item);
   }
+  for (const action of session.tool_actions || []) addByLine("tool_actions", action);
+  for (const message of session.assistant_visible_messages || []) {
+    const span = spanForLine(spans, message.first_line);
+    perSpan[span.index].assistant_messages.push(message);
+  }
   return perSpan;
+}
+
+function projectEvidence(evidence, session, projectPath, multipleProjects) {
+  if (!multipleProjects) return evidence;
+  const actions = new Map((session.tool_actions || []).map(action => [action.tool_use_id, action]));
+  return Object.fromEntries(Object.entries(evidence).map(([field, items]) => [
+    field, items.filter(item => {
+      const action = actions.get(item.tool_use_id);
+      const location = (field === "file_changes" ? item.path : item.cwd || item.input?.workdir || item.input?.cwd)
+        || action?.input?.workdir || action?.input?.cwd || session.cwd;
+      return typeof location === "string" && pathIsWithin(location, projectPath);
+    }),
+  ]));
 }
 
 /** Convert scanner evidence into the only task-hub input format. */
 export function buildHandoff(document, { taskVaultRoot = null, writeAuthorized = false } = {}) {
   const sessions = document?.sessions || [];
   const sessionByKey = new Map(sessions.map((session) => [session.session_key, session]));
+  const projectCount = new Map();
+  for (const project of document?.projects || []) for (const key of project.session_keys || []) {
+    projectCount.set(key, (projectCount.get(key) || 0) + 1);
+  }
   const projects = (document?.projects || []).map((project) => ({
     project: project.display_name || project.path,
     project_path: project.path,
@@ -122,19 +144,25 @@ export function buildHandoff(document, { taskVaultRoot = null, writeAuthorized =
       const session = sessionByKey.get(sessionKey);
       const spans = topicSpans(session || {});
       const evidenceBySpan = evidenceForSpans(session || {}, spans);
-      return spans.map((span, spanIndex) => {
-        const evidence = evidenceBySpan[spanIndex];
+      return spans.flatMap((span, spanIndex) => {
+        const evidence = projectEvidence(evidenceBySpan[spanIndex], session || {}, project.path, projectCount.get(sessionKey) > 1);
+        if (Object.values(evidence).every(items => items.length === 0)) return [];
         const title = workstreamTitle(span.request);
-        const classification = classifyEvidence(evidence);
+        const dates = [...evidence.human_requests, ...evidence.tool_actions]
+          .map(item => item.timestamp_local?.slice(0, 10)).filter(value => typeof value === "string" && isDate(value)).sort();
         const stableTitle = `${title}|${span.request?.id || span.request?.line || spanIndex}`;
         return {
           workstream_id: stableId(project.path, sessionKey, stableTitle),
+          task_id: null,
           title,
-          ...classification,
-          start_date: null,
+          evidence_level: classifyEvidence(evidence),
+          task_state: "needs_review",
+          assessment_reason: null,
+          start_date: dates[0] || null,
           planned_end_date: null,
           completed_date: null,
           source_session_keys: [sessionKey],
+          context_requests: session?.context_requests || [],
           evidence,
           summary: [
             evidence.human_requests.length > 0 ? `用户诉求：${title}` : "未发现明确用户诉求",
@@ -197,21 +225,22 @@ export function validateHandoff(value) {
       add(errors, typeof workstream.title === "string" && workstream.title.trim() !== "", `${prefix}.title is required`);
       add(errors, EVIDENCE_LEVELS.has(workstream.evidence_level), `${prefix}.evidence_level is invalid`);
       add(errors, TASK_STATES.has(workstream.task_state), `${prefix}.task_state is invalid`);
+      add(errors, workstream.task_id === null || (typeof workstream.task_id === "string" && /^task-[A-Za-z0-9-]+$/.test(workstream.task_id)), prefix + ".task_id must be a persistent task block id or null");
+      if (workstream.task_state !== "needs_review") {
+        add(errors, typeof workstream.assessment_reason === "string" && workstream.assessment_reason.trim() !== "", prefix + ".assessment_reason is required after AI assessment");
+      }
       for (const field of ["start_date", "planned_end_date", "completed_date"]) {
         add(errors, Object.prototype.hasOwnProperty.call(workstream, field), `${prefix}.${field} is required`);
         add(errors, isDate(workstream[field]), `${prefix}.${field} must be YYYY-MM-DD or null`);
       }
       add(errors, Array.isArray(workstream.source_session_keys) && workstream.source_session_keys.length > 0
-        && workstream.source_session_keys.every((key) => typeof key === "string" && /^(claude|codex|dsh|pi):.+$/.test(key)), `${prefix}.source_session_keys is required`);
+        && workstream.source_session_keys.every((key) => typeof key === "string" && /^(claude|codex|dsh):.+$/.test(key)), `${prefix}.source_session_keys is required`);
       add(errors, workstream.evidence && typeof workstream.evidence === "object" && !Array.isArray(workstream.evidence), `${prefix}.evidence must be an object`);
-      for (const field of ["human_requests", "decisions", "file_changes", "tests", "commits"]) {
+      for (const field of ["human_requests", "decisions", "file_changes", "tests", "commits", "assistant_messages", "tool_actions"]) {
         add(errors, Array.isArray(workstream.evidence?.[field]), `${prefix}.evidence.${field} must be an array`);
       }
       if (workstream.task_state === "completed") {
-        add(errors, workstream.evidence_level === "verified_complete", `${prefix}.completed task must be verified_complete`);
-      }
-      if (workstream.evidence_level === "discussion_only") {
-        add(errors, workstream.task_state === "skip" || workstream.task_state === "not_started", `${prefix}.discussion_only must be skip or not_started`);
+        add(errors, typeof workstream.completed_date === "string" && isDate(workstream.completed_date), prefix + ".completed_date is required for completed tasks");
       }
       add(errors, typeof workstream.summary === "string" && workstream.summary.trim() !== "", `${prefix}.summary is required`);
     }
@@ -231,13 +260,13 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const taskVaultRoot = taskVaultFlag === -1 ? null : process.argv[taskVaultFlag + 1];
   const writeAuthorized = process.argv.includes("--write-authorized");
   if (!input) {
-    process.stderr.write("usage: handoff.mjs EVIDENCE.json|- [--task-vault-root ROOT] [--write-authorized]\n");
+    process.stderr.write("usage: handoff.mjs INPUT.json|- [--validate] [--task-vault-root ROOT] [--write-authorized]\n");
     process.exitCode = 2;
   } else {
     try {
       const source = input === "-" ? fs.readFileSync(0, "utf8") : fs.readFileSync(input, "utf8");
       const evidence = JSON.parse(source);
-      const value = buildHandoff(evidence, { taskVaultRoot, writeAuthorized });
+      const value = process.argv.includes("--validate") ? evidence : buildHandoff(evidence, { taskVaultRoot, writeAuthorized });
       const errors = validateHandoff(value);
       if (errors.length > 0) {
         process.stderr.write(errors.join("\n") + "\n");

@@ -2,7 +2,7 @@
 
 本参考定义 `scripts/scan_sessions.mjs` 的确定性解析契约。扫描器只提取证据，不判断业务任务是否真正完成。输出 schema 为 `session-scan/v2`。
 
-默认 `scan.scope = development`，只输出具有确定性开发信号的会话；显式 `--scope all` 才保留当天全部匹配会话。
+默认 `scan.scope = all`，收集三宿主的工作候选，AI 根据用户目标及实质推进筛选内容；需求、设计和普通文档不因缺少开发信号丢弃；AI 整理时排除调研、研究和工具选型，不纳入任务或日报。
 
 ## 目录发现
 
@@ -30,19 +30,22 @@
 
 只在 project 目录下直接、按文件名模式 `session[.v<N>].jsonl[.zstd]` 发现会话文件：DSH 会随格式演进给会话文件加版本号（如 `session.v4.jsonl.zstd`），同一 session 目录存在多个候选时取「版本号最高、同版本压缩优先」的一个。`.jsonl.zstd` 是标准 Zstandard 帧拼接（首帧只含 header 行，其后为追加帧）；读取时逐帧解压后合并为逻辑 JSONL。一个 root 只属于一种编码，发现时优先识别 `.jsonl.zstd`，否则回落到 `.jsonl`。
 
-CLI 要求 `--host` 或显式会话目录，不默认选择宿主。缺失的默认目录直接跳过。用户显式指定但不存在的目录属于参数错误。
+CLI 默认发现三个支持宿主；`--host` 或显式路径可以限定范围。缺失的默认目录直接跳过。用户显式指定但不存在的目录属于参数错误。
 
 ## 会话标识
 
 - Claude Code：使用 envelope 顶层 `sessionId`。
 - Codex：优先使用重复 `session_meta.payload.session_id`，其次 `payload.id`，最后使用文件名中的 UUID。
 - DeepSeek Harness：使用 header 行顶层 `id`。
-- pi：使用 session header 行顶层 `id`，默认目录为 `~/.pi/agent/sessions/`，可由 `PI_CODING_AGENT_SESSION_DIR`、`PI_CODING_AGENT_DIR/sessions` 或 `--pi-sessions-root` 覆盖。
 - 分组键为 `session_key = <host>:<session_id>`，不能只按裸 session ID 合并。
-- 每个 source 与 session 都保留 `host: claude | codex | dsh | pi`。
+- 每个 source 与 session 都保留 `host: claude | codex | dsh`。
 - 使用 JSONL 行序保持单文件因果关系，不按 timestamp 重排。
 
 ## 本地日期
+
+默认北京时间 `+08:00`。此前最多20条真实请求放入 `context_requests` 并标记 `context_only`；超出数量记录 `context_requests_omitted`，需要时只读补上下文。上下文不算当天产出。
+
+当天返回的跨日工具结果纳入当天，动作上保留 `started_before_date`；可见 Assistant 内容只取当天片段，避免混入未来结论。
 
 将每条 ISO 8601 `timestamp` 转到指定时区，再比较本地日期；DeepSeek Harness 的 `time` 是整数毫秒 Unix epoch，直接当作 UTC 时刻转换。不要使用 UTC 日期、文件修改日期或会话开始日期代替逐条筛选。
 
@@ -93,8 +96,11 @@ Codex envelope 形如：
 
 - `response_item/function_call.arguments` 是 JSON 字符串，最佳努力解析；保留不能解析的 raw 值。
 - `function_call_output` 通过 `call_id` 关联，output 支持 string 或 `[{type,text}]`。
-- `shell_command`、`exec_command` 映射为 Shell，读取其 `command` 与 `workdir/cwd`。
-- `custom_tool_call(name=exec)` 映射为 Shell，opaque input 作为 command 文本。
+- `shell_command`、`exec_command`（含命名空间前缀）映射为 Shell，读取 `command/cmd` 与 `workdir/cwd`。
+- `exec` 中的 JavaScript 工具编排标为 `orchestration`；静态提取 `tools.exec_command(...)`、`tools.shell_command(...)` 与 `tools.apply_patch(...)` 子调用，保留独立调用 ID 和原调用关联。纯 Shell 文本保留原分类。
+- 子命令只读取可静态确认的字符串/对象参数，不执行 transcript 代码，不从注释、字符串示例或嵌套程序正文提取工具调用。
+- 只对完整顺序输出或带明确 `i` 的并行结果分别配对；用子调用退出码判断，包装器完成不证明子进程成功。仍在运行、动态参数、缺失或歧义结果保留未知/未确认，不推断测试通过。 后续 `write_stdin` 返回终态时按 `session_id` 关联原命令，避免把轮询当成新的测试。
+- Shell 分类依据实际命令位置，字符串、文档与 here-string 中的测试或提交字样不构成执行证据。
 - `request_user_input` 映射为问题/决策；委派类函数映射为 delegation。
 - 未识别的 function/custom tool 保留为 `other`，不得导致扫描失败。
 
@@ -130,18 +136,6 @@ DeepSeek Harness envelope 形如：
 - 每个 `.jsonl.zstd` 是标准 Zstandard 帧拼接，首帧只含 header 行。读取时按帧魔数 `0xFD2FB528` 切分后逐帧 `zstdDecompressSync` 解压。
 - Node 运行时缺少 `node:zlib` 的 zstd 支持时，跳过该文件并报告 `dsh-zstd-unavailable`；未压缩的 `session.jsonl` 不受影响。
 
-## pi 适配
-
-pi session 文件是 JSONL，首行 header 为 `{ "type": "session", "version", "id", "timestamp", "cwd" }`。后续 `message` 行携带 `id`、`timestamp` 和 `message`，`message.role` 可以是 `user`、`assistant`、`toolResult` 或 `bashExecution`。
-
-- `role: user` → 真实用户消息；`role: assistant` → 可见 Assistant 消息，其中 `text` 块拼接到 `assistant_visible_messages`，`thinking`/`reasoning` 只计数不输出。
-- assistant content 中的 `toolCall` 块映射为 `tool_use`，以块 `id` 与 `toolResult.message.toolCallId` 配对；`toolResult.isError` 映射为错误状态。
-- `bashExecution` 作为独立结果，带 `toolCallId`、`output`、`exitCode`、`cancelled`；非零 exit code 标记 error，cancelled 标记 unknown。
-- header 顶点 `id` 是会话 ID，`cwd` 是项目归属；header 之外的文件名 UUID 仅作 fallback。
-- 未知 entry type、未知 version 不崩溃，只作为 metadata 忽略；scanner 从不写回 session 文件。
-
-pi 是会话来源，不是插件运行宿主；本仓库统一以 Codex 为运行与发布宿主。
-
 ## 结果状态
 
 - `success`：结构化状态明确成功，或输出明确显示 exit code 0。
@@ -159,7 +153,7 @@ pi 是会话来源，不是插件运行宿主；本仓库统一以 Codex 为运�
 项目索引使用 `session_keys` 表达多宿主会话；`session_ids` 仅作兼容信息。
 同一会话的 `cwd`、`workdir` 和 `file_changes` 路径先按路径包含关系归一到最上层 canonical root，子目录不单独提升为项目。
 
-## 开发范围过滤
+## 兼容的开发范围过滤（仅 --scope development）
 
 会话在证据构建后、项目归类前判定。以下任一信号可保留会话：
 
@@ -172,7 +166,7 @@ pi 是会话来源，不是插件运行宿主；本仓库统一以 Codex 为运�
 
 ## 派生证据
 
-- `file_changes`：Write/Edit/NotebookEdit/Codex patch 的成功、失败或未确认状态；Codex `exec` 包装中明确调用 `tools.apply_patch(...)` 时也记录为文件编辑证据（路径未知时保留 `path: null`）。
+- `file_changes`：Write/Edit/NotebookEdit/Codex patch 的成功、失败或未确认状态；Codex `exec` 的静态补丁子调用保留补丁路径及对应结果，参数动态或路径未知时保留 `path: null`，结果无法配对时标为未确认。
 - `tests`：识别测试、构建和 lint 命令及 exit code。
 - `commits`：只有实际 commit 命令才算提交动作。
 - `task_tracking`：记录任务状态，但 `proves_implementation=false`。

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/** Read Claude Code, Codex, DeepSeek Harness and pi transcripts and emit evidence-oriented JSON. */
+/** Read Claude Code, Codex and DeepSeek Harness transcripts and emit evidence-oriented JSON. */
 
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -8,6 +8,7 @@ import path from "node:path";
 import process from "node:process";
 import zlib from "node:zlib";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { nestedCalls, nestedResults, shellCommands } from "./nested-tools.mjs";
 
 export const SCHEMA_VERSION = "session-scan/v2";
 export const REDACTED = "<redacted>";
@@ -18,7 +19,6 @@ export const DSH_SESSION_FILE_PATTERN = /^session(?:\.v(\d+))?\.jsonl(\.zstd)?$/
 export const DSH_CHUNK_ROW_TYPES = new Set(["text-chunks", "reasoning-chunks", "tool-call-chunks"]);
 export const DSH_ZSTD_MAGIC = 4247762216; // 0xFD2FB528 little-endian
 export const DSH_HAS_ZSTD = typeof zlib.zstdDecompressSync === "function";
-export const PI_DEFAULT_SESSION_DIR = [".pi", "agent", "sessions"];
 export const SENSITIVE_KEY = /(?:token|secret|password|authorization|cookie|credential|api[_-]?key|private[_-]?key)/i;
 export const FIXED_OFFSET = /^([+-])(\d{2}):(\d{2})$/;
 export const TEXT_REDACTIONS = [
@@ -72,6 +72,7 @@ export const USEFUL_INPUT_KEYS = new Set([
   "description",
   "cwd",
   "workdir",
+  "session_id",
   "taskId",
   "task_id",
   "status",
@@ -133,20 +134,19 @@ const HELP = `usage: scan_sessions.mjs [-h] --date DATE [--timezone TIMEZONE_NAM
                          [--claude-projects-root ROOT | --claude-session-root ROOT]
                          [--codex-sessions-root ROOT]
                          [--dsh-sessions-root ROOT]
-                         [--pi-sessions-root ROOT]
                          [--host HOST]
                          [--scope {development,all}]
                          [--output OUTPUT] [--force]
                          [--max-text-chars MAX_TEXT_CHARS]
 
-Scan Claude Code, Codex, DeepSeek Harness and pi transcripts for work evidence.
+Scan Claude Code, Codex and DeepSeek Harness transcripts for work evidence.
 
 options:
   -h, --help            show this help message and exit
   --date DATE           Local date: YYYY-MM-DD
   --timezone TIMEZONE_NAME
                         IANA timezone or fixed offset such as +08:00; defaults
-                        to system local timezone
+                        to +08:00 (Beijing time)
   --claude-projects-root ROOT, --projects-root ROOT
                         Claude projects root; repeatable
   --claude-session-root ROOT, --session-root ROOT
@@ -156,14 +156,11 @@ options:
   --dsh-sessions-root ROOT
                         DeepSeek Harness sessions root (usually ~/.dsh/sessions);
                         repeatable
-  --pi-sessions-root ROOT
-                        pi sessions root (usually ~/.pi/agent/sessions);
-                        repeatable
-  --host HOST            Host to scan: codex, claude, dsh or pi; repeatable.
-                         Required unless an explicit session root selects a host.
+  --host HOST            Host to scan: codex, claude or dsh; repeatable.
+                         Defaults to all three; explicit roots select their hosts.
   --scope {development,all}
-                        Scan development-related sessions only (default), or
-                        retain all matched sessions
+                        Retain all work candidates (default), or explicitly select
+                        development-related sessions only
   --output OUTPUT       Optional new UTF-8 JSON output path
   --force               Allow replacing an existing output file
   --max-text-chars MAX_TEXT_CHARS
@@ -173,7 +170,7 @@ options:
 
 export function buildParser() {
   return {
-    description: "Scan Claude Code, Codex, DeepSeek Harness and pi transcripts for work evidence.",
+    description: "Scan Claude Code, Codex and DeepSeek Harness transcripts for work evidence.",
     help: HELP,
     parseArgs,
   };
@@ -321,40 +318,18 @@ function discoverDshFiles(discovered, root) {
   }
 }
 
-function discoverPiFiles(discovered, root) {
-  // pi stores project-scoped session JSONL files below the configured session root.
-  function visit(directory) {
-    for (const entry of sortedDirectoryEntries(directory)) {
-      const candidate = path.join(directory, entry.name);
-      if (entry.isDirectory()) visit(candidate);
-      else if (entry.isFile() && entry.name.endsWith(".jsonl")) {
-        addTranscript(discovered, candidate, {
-          host: "pi",
-          sessionRoot: root,
-          sourceKind: "pi-sessions-root",
-        });
-      }
-    }
-  }
-  visit(root);
-}
-
-export function discoverTranscripts(projectsRoots, sessionRoots, codexSessionsRoots, dshSessionsRoots, piSessionsRoots, selectedHosts = null) {
+export function discoverTranscripts(projectsRoots, sessionRoots, codexSessionsRoots, dshSessionsRoots, selectedHosts = null) {
   const discovered = new Map();
   const explicitHostSelection = selectedHosts != null;
-  const hosts = explicitHostSelection ? new Set(selectedHosts) : new Set(["claude", "codex", "dsh", "pi"]);
+  const hosts = explicitHostSelection ? new Set(selectedHosts) : new Set(["claude", "codex", "dsh"]);
   const noExplicitRoots = (!projectsRoots || projectsRoots.length === 0)
     && (!sessionRoots || sessionRoots.length === 0)
     && (!codexSessionsRoots || codexSessionsRoots.length === 0)
-    && (!dshSessionsRoots || dshSessionsRoots.length === 0)
-    && (!piSessionsRoots || piSessionsRoots.length === 0);
+    && (!dshSessionsRoots || dshSessionsRoots.length === 0);
   if (noExplicitRoots || explicitHostSelection) {
     const defaultClaudeRoot = path.join(os.homedir(), ".claude", "projects");
     const defaultCodexRoot = path.join(os.homedir(), ".codex", "sessions");
     const defaultDshRoot = path.join(os.homedir(), ".dsh", "sessions");
-    const configuredPiRoot = process.env.PI_CODING_AGENT_SESSION_DIR
-      || (process.env.PI_CODING_AGENT_DIR ? path.join(process.env.PI_CODING_AGENT_DIR, "sessions") : null);
-    const defaultPiRoot = configuredPiRoot || path.join(os.homedir(), ...PI_DEFAULT_SESSION_DIR);
     if (hosts.has("claude") && (!projectsRoots || projectsRoots.length === 0) && (!sessionRoots || sessionRoots.length === 0)) {
       projectsRoots = fs.existsSync(defaultClaudeRoot) ? [defaultClaudeRoot] : [];
     }
@@ -363,9 +338,6 @@ export function discoverTranscripts(projectsRoots, sessionRoots, codexSessionsRo
     }
     if (hosts.has("dsh") && (!dshSessionsRoots || dshSessionsRoots.length === 0)) {
       dshSessionsRoots = fs.existsSync(defaultDshRoot) ? [defaultDshRoot] : [];
-    }
-    if (hosts.has("pi") && (!piSessionsRoots || piSessionsRoots.length === 0)) {
-      piSessionsRoots = fs.existsSync(defaultPiRoot) ? [defaultPiRoot] : [];
     }
   }
 
@@ -413,14 +385,6 @@ export function discoverTranscripts(projectsRoots, sessionRoots, codexSessionsRo
       throw new Error(`DSH sessions root does not exist: ${rootValue}`);
     }
     discoverDshFiles(discovered, root);
-  }
-
-  for (const rootValue of piSessionsRoots || []) {
-    const root = expandUser(String(rootValue));
-    if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) {
-      throw new Error(`pi sessions root does not exist: ${rootValue}`);
-    }
-    discoverPiFiles(discovered, root);
   }
 
   return [...discovered.keys()].sort().map((key) => discovered.get(key));
@@ -677,7 +641,7 @@ function normalizeCodexEnvelope(envelope, sequence, metadata, responseMessages) 
 
   if (envelope.type === "response_item" && payload.type === "function_call") {
     const parsedInput = parseJsonObject(payload.arguments);
-    const isShell = new Set(["shell_command", "exec_command"]).has(payload.name);
+    const isShell = new Set(["shell_command", "exec_command"]).has(String(payload.name).split(".").at(-1));
     return {
       type: "assistant",
       message: {
@@ -688,7 +652,7 @@ function normalizeCodexEnvelope(envelope, sequence, metadata, responseMessages) 
           id: payload.call_id || payload.id || `codex-call-${sequence}`,
           name: isShell ? "Bash" : payload.name || "function_call",
           input: isShell ? {
-            command: String(parsedInput.command || ""),
+            command: String(parsedInput.command || parsedInput.cmd || ""),
             ...(parsedInput.cwd != null ? { cwd: parsedInput.cwd } : {}),
             ...(parsedInput.workdir != null ? { workdir: parsedInput.workdir } : {}),
           } : parsedInput,
@@ -720,6 +684,8 @@ function normalizeCodexEnvelope(envelope, sequence, metadata, responseMessages) 
 
   if (envelope.type === "response_item" && payload.type === "custom_tool_call") {
     const isExec = payload.name === "exec";
+    const code = String(payload.input ?? "");
+    const wrapper = isExec && /\btools\s*\.|\b(?:const|let|var)\s|^\s*(?:text|image|notify)\s*\(/.test(code);
     return {
       type: "assistant",
       message: {
@@ -728,8 +694,8 @@ function normalizeCodexEnvelope(envelope, sequence, metadata, responseMessages) 
         content: [{
           type: "tool_use",
           id: payload.call_id || payload.id || `codex-custom-call-${sequence}`,
-          name: isExec ? "Bash" : payload.name || "custom_tool_call",
-          input: isExec ? { command: String(payload.input ?? "") } : { raw: payload.input },
+          name: wrapper ? "Orchestration" : isExec ? "Bash" : payload.name || "custom_tool_call",
+          input: isExec ? { command: code } : { raw: payload.input },
         }],
       },
       ...common,
@@ -1070,94 +1036,6 @@ export function normalizeDshEnvelope(raw, sequence, meta) {
   return { type: "dsh_metadata", ...common };
 }
 
-function normalizePiContent(content) {
-  if (typeof content === "string") return [{ type: "text", text: content }];
-  if (!Array.isArray(content)) return [];
-  return content.filter(isMapping).flatMap((block) => {
-    if (block.type === "text") return [{ type: "text", text: String(block.text || "") }];
-    if (block.type === "thinking" || block.type === "reasoning") return [{ type: "thinking" }];
-    if (block.type === "toolCall" || block.type === "tool_call") {
-      return [{
-        type: "tool_use",
-        id: String(block.id || block.toolCallId || "pi-call-unknown"),
-        name: String(block.name || "tool"),
-        input: isMapping(block.arguments) ? block.arguments : parseJsonObject(block.arguments),
-      }];
-    }
-    return [];
-  });
-}
-
-export function normalizePiEnvelope(raw, sequence, metadata) {
-  const common = { sessionId: metadata.sessionId, cwd: metadata.cwd };
-  if (raw?.type === "session") return { type: "pi_metadata", ...common };
-  if (raw?.type === "message" && isMapping(raw.message)) {
-    const message = raw.message;
-    if (message.role === "user") {
-      return {
-        type: "user",
-        origin: { kind: "human" },
-        uuid: raw.id || `pi-user-${sequence}`,
-        message: { role: "user", content: message.content },
-        ...common,
-      };
-    }
-    if (message.role === "assistant") {
-      return {
-        type: "assistant",
-        message: {
-          id: raw.id || `pi-assistant-${sequence}`,
-          role: "assistant",
-          content: normalizePiContent(message.content),
-          model: message.model,
-          stop_reason: message.stopReason || message.stop_reason,
-        },
-        ...common,
-      };
-    }
-    if (message.role === "toolResult") {
-      return {
-        type: "user",
-        message: {
-          role: "user",
-          content: [{
-            type: "tool_result",
-            tool_use_id: String(message.toolCallId || message.tool_call_id || `pi-result-${sequence}`),
-            content: extractText(message.content) || (typeof message.content === "string" ? message.content : ""),
-            is_error: message.isError === true || message.is_error === true,
-          }],
-        },
-        resultStatus: message.isError === true || message.is_error === true ? "error" : "success",
-        ...common,
-      };
-    }
-    if (message.role === "bashExecution") {
-      const callId = message.toolCallId || message.tool_call_id || `pi-bash-${sequence}`;
-      const output = typeof message.output === "string" ? message.output : extractText(message.content);
-      return {
-        type: "user",
-        message: {
-          role: "user",
-          content: [{ type: "tool_result", tool_use_id: String(callId), content: output, is_error: message.exitCode != null && message.exitCode !== 0 }],
-        },
-        toolUseResult: { exitCode: message.exitCode },
-        resultStatus: message.cancelled ? "unknown" : message.exitCode != null ? (message.exitCode === 0 ? "success" : "error") : "unknown",
-        ...common,
-      };
-    }
-  }
-  return { type: "pi_metadata", ...common };
-}
-
-function piMetadata(rawEnvelopes, sourcePath) {
-  const header = rawEnvelopes.find((item) => item?.type === "session");
-  const fallback = path.basename(sourcePath, ".jsonl").split("_").at(-1);
-  return {
-    sessionId: typeof header?.id === "string" && header.id ? header.id : fallback,
-    cwd: typeof header?.cwd === "string" ? header.cwd : null,
-  };
-}
-
 export function readRecords(source, timezone, maxText) {
   const records = [];
   const diagnostics = [];
@@ -1236,9 +1114,7 @@ export function readRecords(source, timezone, maxText) {
   }
 
   const rawEnvelopes = parsed.map((item) => item.envelope);
-  const metadata = host === "codex"
-    ? codexMetadata(rawEnvelopes, source.path)
-    : host === "pi" ? piMetadata(rawEnvelopes, source.path) : null;
+  const metadata = host === "codex" ? codexMetadata(rawEnvelopes, source.path) : null;
   const responseMessages = host === "codex" ? codexResponseMessages(rawEnvelopes) : [];
   for (const item of parsed) {
     const raw = item.envelope;
@@ -1247,8 +1123,6 @@ export function readRecords(source, timezone, maxText) {
       envelope = normalizeCodexEnvelope(raw, item.sequence, metadata, responseMessages);
     } else if (host === "dsh") {
       envelope = normalizeDshEnvelope(raw, item.sequence, dshHeader);
-    } else if (host === "pi") {
-      envelope = normalizePiEnvelope(raw, item.sequence, metadata);
     } else {
       envelope = raw;
     }
@@ -1289,19 +1163,20 @@ export function iterContentBlocks(record) {
 }
 
 export function classifyCommand(command) {
-  const normalized = command.toLowerCase().trim().split(/\s+/).filter(Boolean).join(" ");
-  const inspection = /\b(?:select-string|rg|grep|findstr|ripgrep|get-content|get-childitem)\b/.test(normalized);
-  if (!inspection && normalized.includes("git commit")) return "commit";
-  if (!inspection && /\bgit\s+status\b/.test(normalized)) return "git_status";
-  if (!inspection && /\bgit\s+diff\b/.test(normalized)) return "git_diff";
-  if (!inspection && TEST_PATTERNS.some((pattern) => normalized.includes(pattern))) return "test";
+  const commands = shellCommands(command).map(part => part.toLowerCase().replace(/\s+/g, " "));
+  const git = commands.map(part => part.replace(/^git\s+(?:(?:-c|-C)\s+(?:"[^"]*"|'[^']*'|\S+)\s+)*/i, "git "));
+  if (git.some(part => /^git commit(?:\s|$)/.test(part))) return "commit";
+  if (git.some(part => /^git status(?:\s|$)/.test(part))) return "git_status";
+  if (git.some(part => /^git diff(?:\s|$)/.test(part))) return "git_diff";
+  if (commands.some(part => TEST_PATTERNS.some(pattern => part === pattern || part.startsWith(pattern + " ")))) return "test";
   return "shell";
 }
 
 export function classifyTool(name, toolInput) {
   const normalizedName = String(name || "").toLowerCase();
+  if (normalizedName === "orchestration") return "orchestration";
   // DeepSeek Harness tools: the model calls run_code, which dispatches the real
-  // sub-tools (read/write/edit/pwsh/...) as tool/code-dispatch events. pi tools
+  // sub-tools (read/write/edit/pwsh/...) as tool/code-dispatch events. These tools
   // use lowercase native names (bash/read/write/edit/...).
   if (normalizedName === "bash" || normalizedName === "shell") {
     const command = String(toolInput.command || toolInput.cmd || "");
@@ -1349,7 +1224,7 @@ export function isDevelopmentText(value) {
 }
 
 function isNestedApplyPatchCommand(command) {
-  return typeof command === "string" && /\b(?:tools\.)?apply_patch\s*\(/.test(command);
+  return typeof command === "string" && nestedCalls(command).some(call => call.name === "apply_patch");
 }
 
 function isDevelopmentCommand(command) {
@@ -1487,7 +1362,7 @@ export function resultStatus(result, inDate) {
   const outer = result.outer;
   if (isMapping(outer)) {
     for (const key of ["exitCode", "exit_code", "code"]) {
-      if (Number.isInteger(outer[key]) && outer[key] !== 0) return "error";
+      if (Number.isInteger(outer[key])) return outer[key] === 0 ? "success" : "error";
     }
     const status = String(outer.status || "").toLowerCase();
     if (new Set(["failed", "failure", "error", "denied"]).has(status)) return "error";
@@ -1495,6 +1370,7 @@ export function resultStatus(result, inDate) {
   }
   const content = block.content;
   if (typeof content === "string") {
+    if (/\b(?:Process running with session ID|Script running with cell ID)\b/i.test(content)) return "unknown";
     const match = /(?:exit code|exited with code|Process exited with code)\s*:?\s*(\d+)/i.exec(content);
     if (match) return Number(match[1]) === 0 ? "success" : "error";
   }
@@ -1644,6 +1520,7 @@ export function buildSession(sessionId, records, selectedDate, maxText) {
   if (selected.length === 0) return null;
 
   const humanRequests = [];
+  const contextRequests = [];
   const filtered = new Map();
   const unclassified = [];
   const assistantGroups = new Map();
@@ -1658,20 +1535,23 @@ export function buildSession(sessionId, records, selectedDate, maxText) {
     if (typeof envelope.cwd === "string" && recordInDate(record, selectedDate)) cwdValues.push(envelope.cwd);
     if (typeof envelope.gitBranch === "string" && recordInDate(record, selectedDate)) branchValues.push(envelope.gitBranch);
 
-    if (envelope.type === "user" && recordInDate(record, selectedDate)) {
+    const beforeDate = record.timestamp_local instanceof Date
+      && localDateString(record.timestamp_local, record.timezone) < selectedDate;
+    if (envelope.type === "user" && (recordInDate(record, selectedDate) || beforeDate)) {
       if (isRealHuman(envelope)) {
         const message = envelope.message;
         const content = isMapping(message) ? message.content : "";
         const [cleaned, reasons] = cleanHumanText(extractText(content));
         for (const reason of reasons) counterIncrement(filtered, reason);
         if (cleaned) {
-          humanRequests.push({
+          (beforeDate ? contextRequests : humanRequests).push({
             id: envelope.uuid != null ? sanitizeText(String(envelope.uuid)) : null,
             line: record.sequence,
             timestamp_local: iso(record.timestamp_local, record.timezone),
             source: envelope.promptSource ?? null,
             cwd: envelope.cwd ?? null,
             content: truncate(sanitizeText(cleaned), maxText),
+            ...(beforeDate ? { context_only: true } : {}),
           });
         } else {
           counterIncrement(filtered, "empty-after-cleaning");
@@ -1737,7 +1617,7 @@ export function buildSession(sessionId, records, selectedDate, maxText) {
   const assistantMessages = [];
   for (const [messageId, fragments] of assistantGroups.entries()) {
     if (!fragments.some((fragment) => recordInDate(fragment, selectedDate))) continue;
-    const ordered = [...fragments].sort((left, right) => {
+    const ordered = fragments.filter(fragment => recordInDate(fragment, selectedDate)).sort((left, right) => {
       const byPath = left.source.path < right.source.path ? -1 : left.source.path > right.source.path ? 1 : 0;
       return byPath || left.sequence - right.sequence;
     });
@@ -1762,10 +1642,11 @@ export function buildSession(sessionId, records, selectedDate, maxText) {
       stop_reason: stopReason,
       first_line: Math.min(...ordered.map((item) => item.sequence)),
       last_line: Math.max(...ordered.map((item) => item.sequence)),
+      timestamp_local: iso(ordered[0].timestamp_local, ordered[0].timezone),
       visible_text: truncate(sanitizeText(texts.join("\n")), maxText),
       thinking_block_count: thinkingCount,
       tool_use_ids: ids,
-      crosses_date_window: ordered.some((item) => !recordInDate(item, selectedDate)),
+      crosses_date_window: fragments.some((item) => !recordInDate(item, selectedDate)),
     });
   }
   assistantMessages.sort((left, right) => left.first_line - right.first_line);
@@ -1777,13 +1658,70 @@ export function buildSession(sessionId, records, selectedDate, maxText) {
   const commits = [];
   const taskTracking = [];
 
+  // Expand wrapper calls without executing their code. Unpaired results stay unknown.
+  for (const [parentId, parent] of [...toolUses]) {
+    if (parent.block.name !== "Orchestration") continue;
+    const children = nestedCalls(parent.block.input.command);
+    const result = toolResults.get(parentId);
+    const outputs = nestedResults(result?.block.content, children.length);
+    const onlyPatch = children.length === 1 && children[0].name === "apply_patch";
+    if (onlyPatch && outputs[0] === null && result) {
+      const content = result.block.content;
+      if (/verification failed|^Script failed/m.test(content)) outputs[0] = { error: true };
+      else if (/Success\. Updated the following files/.test(content)) outputs[0] = { output: content };
+    }
+    children.forEach((child, index) => {
+      const id = parentId + ":" + (index + 1);
+      const shell = child.name === "exec_command" || child.name === "shell_command";
+      const patch = child.name === "apply_patch";
+      const input = shell ? {
+        command: String(child.input.cmd || child.input.command || ""),
+        ...(child.input.workdir ? { workdir: child.input.workdir } : {}),
+        ...(child.input.cwd ? { cwd: child.input.cwd } : {}),
+      } : child.input;
+      toolUses.set(id, { ...parent, parent_id: parentId, block: { id, name: shell ? "Bash" : child.name, input } });
+      const output = outputs[index];
+      const exitCode = output?.exit_code;
+      const status = output?.error || output?.isError || (Number.isInteger(exitCode) && exitCode !== 0) ? "error"
+        : Number.isInteger(exitCode) ? "success"
+        : onlyPatch && outputs[0]?.output ? resultStatus(result, true)
+        : patch && output !== null && typeof output === "object" && !output.content ? "success" : "unknown";
+      if (result) toolResults.set(id, {
+        ...result,
+        block: { content: typeof output?.output === "string" ? output.output : "", is_error: status === "error" },
+        outer: output,
+        explicit_status: status,
+      });
+      if (patch) {
+        const changes = Object.fromEntries([...String(input.patch || "").matchAll(/^\*\*\* (?:Add|Update|Delete) File: (.+)$/gm)]
+          .map(match => [match[1].trim(), { type: "edit" }]));
+        if (result) patchResults.set(id, { ...result, status, changes, output: "" });
+      }
+    });
+  }
+
+  // Polling outputs finish an earlier exec_command; they are not additional tests.
+  const processOwners = new Map();
+  const processId = result => result?.outer?.session_id
+    ?? /Process running with session ID\s+(\d+)/.exec(result?.block.content || "")?.[1];
+  for (const [id, call] of [...toolUses].sort((a, b) => a[1].sequence - b[1].sequence)) {
+    const result = toolResults.get(id);
+    if (String(call.block.name).split(".").at(-1) === "write_stdin") {
+      const owner = processOwners.get(String(call.block.input.session_id));
+      if (owner && result && resultStatus(result, true) !== "unknown") toolResults.set(owner, result);
+    } else {
+      const pid = processId(result);
+      if (pid != null && classifyTool(call.block.name, call.block.input) !== "orchestration") processOwners.set(String(pid), id);
+    }
+  }
+
   for (const [toolUseId, call] of [...toolUses.entries()].sort((left, right) => left[1].sequence - right[1].sequence)) {
-    if (!call.in_date) continue;
     const block = call.block;
     const name = String(block.name || "");
     const toolInput = isMapping(block.input) ? block.input : {};
     const result = toolResults.get(toolUseId) || null;
     const patchResult = patchResults.get(toolUseId) || null;
+    if (!call.in_date && !result?.in_date && !patchResult?.in_date) continue;
     const effectiveResult = patchResult ? {
       sequence: patchResult.sequence,
       timestamp_local: patchResult.timestamp_local,
@@ -1798,10 +1736,13 @@ export function buildSession(sessionId, records, selectedDate, maxText) {
     const sanitizedInput = sanitizeToolInput(toolInput);
     toolActions.push({
       tool_use_id: toolUseId,
+      ...(call.parent_id ? { parent_tool_use_id: call.parent_id } : {}),
       name,
       category,
       line: call.sequence,
-      timestamp_local: iso(call.timestamp_local, call.timezone),
+      timestamp_local: call.in_date ? iso(call.timestamp_local, call.timezone)
+        : iso(effectiveResult.timestamp_local, effectiveResult.timezone),
+      started_before_date: !call.in_date,
       input: sanitizedInput,
       input_sha256: jsonSha256(sanitizedInput),
       status,
@@ -1882,7 +1823,7 @@ export function buildSession(sessionId, records, selectedDate, maxText) {
         commit_hash: commitHash,
         subject: subject ? sanitizeText(subject) : null,
       });
-    } else if (isNestedApplyPatchCommand(toolInput.command)) {
+    } else if (category !== "orchestration" && isNestedApplyPatchCommand(toolInput.command)) {
       const applied = status === "success" ? "observed_applied" : status === "error" ? "failed" : "attempted_unverified";
       fileChanges.push({
         tool_use_id: toolUseId,
@@ -1924,6 +1865,7 @@ export function buildSession(sessionId, records, selectedDate, maxText) {
     first_selected_at: selectedTimes.sort()[0],
     last_selected_at: selectedTimes.sort().at(-1),
     human_requests: humanRequests,
+    context_requests: contextRequests.slice(-20),
     decisions,
     assistant_visible_messages: assistantMessages,
     tool_actions: toolActions,
@@ -1933,6 +1875,7 @@ export function buildSession(sessionId, records, selectedDate, maxText) {
     task_tracking: taskTracking,
     subagents,
     diagnostics: {
+      context_requests_omitted: Math.max(0, contextRequests.length - 20),
       filtered_counts: Object.fromEntries([...filtered.entries()].sort(([left], [right]) => left.localeCompare(right))),
       unclassified_user_records: unclassified,
     },
@@ -2070,7 +2013,7 @@ export function projectIndex(sessions) {
   return [[...projects.keys()].sort().map((key) => projects.get(key)), externalEvidence];
 }
 
-export function buildDocument(sources, selectedDate, timezone, timezoneRequested, timezoneResolved, maxText, scope = "development") {
+export function buildDocument(sources, selectedDate, timezone, timezoneRequested, timezoneResolved, maxText, scope = "all") {
   if (!new Set(["development", "all"]).has(scope)) throw new Error(`unsupported scan scope: ${scope}`);
   const grouped = new Map();
   const diagnostics = [];
@@ -2191,14 +2134,13 @@ function optionValue(argv, index, option) {
 export function parseArgs(argv) {
   const args = {
     date: null,
-    timezone_name: null,
+    timezone_name: "+08:00",
     claude_projects_root: [],
     claude_session_root: [],
     codex_sessions_root: [],
     dsh_sessions_root: [],
-    pi_sessions_root: [],
     hosts: [],
-    scope: "development",
+    scope: "all",
     output: null,
     force: false,
     max_text_chars: 4000,
@@ -2231,15 +2173,11 @@ export function parseArgs(argv) {
       let value;
       [value, index] = optionValue(argv, index, "--dsh-sessions-root");
       args.dsh_sessions_root.push(value);
-    } else if (option === "--pi-sessions-root") {
-      let value;
-      [value, index] = optionValue(argv, index, "--pi-sessions-root");
-      args.pi_sessions_root.push(value);
     } else if (option === "--host") {
       let value;
       [value, index] = optionValue(argv, index, "--host");
-      if (!["claude", "codex", "dsh", "pi"].includes(value)) {
-        throw new Error(`argument --host: invalid choice: ${JSON.stringify(value)} (choose from 'claude', 'codex', 'dsh', 'pi')`);
+      if (!["claude", "codex", "dsh"].includes(value)) {
+        throw new Error(`argument --host: invalid choice: ${JSON.stringify(value)} (choose from 'claude', 'codex', 'dsh')`);
       }
       args.hosts.push(value);
     } else if (option === "--scope") {
@@ -2265,7 +2203,6 @@ export function parseArgs(argv) {
   if (args.claude_projects_root.length > 0 && args.claude_session_root.length > 0) {
     throw new Error("argument --claude-session-root/--session-root: not allowed with argument --claude-projects-root/--projects-root");
   }
-  if (selectedHosts(args).size === 0) throw new Error("specify --host or a session root");
   args.projects_root = args.claude_projects_root;
   args.session_root = args.claude_session_root;
   return args;
@@ -2277,8 +2214,7 @@ export function selectedHosts(args) {
   if (args.claude_projects_root.length > 0 || args.claude_session_root.length > 0) explicit.add("claude");
   if (args.codex_sessions_root.length > 0) explicit.add("codex");
   if (args.dsh_sessions_root.length > 0) explicit.add("dsh");
-  if (args.pi_sessions_root.length > 0) explicit.add("pi");
-  return explicit;
+  return explicit.size ? explicit : new Set(["claude", "codex", "dsh"]);
 }
 
 function printCliError(message) {
@@ -2286,7 +2222,6 @@ function printCliError(message) {
   process.stderr.write("                         [--claude-projects-root ROOT | --claude-session-root ROOT]\n");
   process.stderr.write("                         [--codex-sessions-root ROOT]\n");
   process.stderr.write("                         [--dsh-sessions-root ROOT]\n");
-  process.stderr.write("                         [--pi-sessions-root ROOT]\n");
   process.stderr.write("                         [--host HOST]\n");
   process.stderr.write("                         [--scope {development,all}]\n");
   process.stderr.write("                         [--output OUTPUT] [--force]\n");
@@ -2309,7 +2244,6 @@ export function main(argv = process.argv.slice(2)) {
       ["claude", args.claude_projects_root.length > 0 || args.claude_session_root.length > 0],
       ["codex", args.codex_sessions_root.length > 0],
       ["dsh", args.dsh_sessions_root.length > 0],
-      ["pi", args.pi_sessions_root.length > 0],
     ];
     for (const [host, hasRoot] of explicitRootHosts) {
       if (hasRoot && !hosts.has(host)) throw new Error(`explicit ${host} root requires --host ${host}`);
@@ -2319,7 +2253,6 @@ export function main(argv = process.argv.slice(2)) {
       hosts.has("claude") ? args.claude_session_root : [],
       hosts.has("codex") ? args.codex_sessions_root : [],
       hosts.has("dsh") ? args.dsh_sessions_root : [],
-      hosts.has("pi") ? args.pi_sessions_root : [],
       hosts,
     );
     const document = buildDocument(
@@ -2358,8 +2291,6 @@ export {
   isDevelopmentText as is_development_text,
   iterContentBlocks as iter_content_blocks,
   jsonSha256 as json_sha256,
-  normalizePiEnvelope as normalize_pi_envelope,
-  piMetadata as pi_metadata,
   normalizePath as normalize_path,
   parseCommit as parse_commit,
   parseDate as parse_date,

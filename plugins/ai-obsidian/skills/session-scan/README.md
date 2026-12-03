@@ -1,51 +1,40 @@
 # Session Scan
 
-扫描 Claude Code、Codex、DeepSeek Harness 与 pi 的本地会话记录，默认只保留开发相关会话，按指定本地日期整理真实工作证据，并按项目输出中文工作总结。
+收集 Claude Code、Codex、DeepSeek Harness 的本地会话工作证据，支持编码、需求、设计、文档和排障。默认按北京时间自然日扫描三个可用来源，由 AI 整理实质推进。
 
-## 使用方式
-
-安装插件后，显式调用：
+## 使用
 
 ```text
 $ai-obsidian:session-scan
+
+扫描今天的工作记录，整合已有任务并生成日报，先预览。
 ```
 
-也可以直接说“扫描今天的 Claude Code 工作记录”或“总结昨天的编码会话”。后者按明确的当前宿主处理；不确定时先确认来源。
+脚本可独立运行：
 
-CLI 需要 `--host` 或显式会话目录。选择宿主后使用其默认目录：
-
-```text
-~/.claude/projects
-~/.codex/sessions
-~/.dsh/sessions
-~/.pi/agent/sessions
+```bash
+node "<skill-base-dir>/scripts/scan_sessions.mjs" --date YYYY-MM-DD
 ```
 
-缺失的默认目录会跳过；Codex 归档目录默认不扫描。DeepSeek Harness 的 `.jsonl.zstd`（含版本化命名，如 `session.v4.jsonl.zstd`）需要当前 Node 运行时支持 `node:zlib` 的 zstd 解码；不支持时只报告诊断，仍可扫描未压缩的 `session.jsonl`。pi 可通过 `--pi-sessions-root`、`PI_CODING_AGENT_SESSION_DIR` 或 `PI_CODING_AGENT_DIR/sessions` 指定会话目录。
+默认三宿主、`+08:00`、`--scope all`；可用 `--host codex` 等限定来源，或显式指定对应会话根目录。缺失默认目录跳过，显式错误路径报错。DSH 压缩格式需要 Node 的 zstd 支持，缺失时报告诊断。
 
-例如同时扫描 Codex 和 Claude：
+脚本保留候选材料，AI 排除闲聊和无实际推进内容；需要兼容的纯开发筛选时可显式使用 `--scope development`。此前请求只用来理解跨日目标，不算当天产出。
 
-```text
---host codex --host claude
+## 从工作证据到任务、日报
+
+1. 扫描并核对来源、日期及异常。
+2. 构建 handoff v2，保留需求/设计结论、工具记录和跨日上下文，排除调研与工具选型。
+3. task-hub 只扫描所有年度的 `计划中.md` 原文，AI 按同项目同目标整合；跨天更新原任务，不重复新建。
+4. AI 根据目标达成情况判断状态，无法确定时询问；有通过的局部测试不代表整个任务完成。
+5. 同时预览任务变更与简短日报，确认后写入。同日进展整合成一条，说明改用下方普通备注。
+
+默认仅聊天展示；用户要求时才保存原始 JSON。不会自动归档，扫描脚本不写任务库。
+
+## 交接工具
+
+```bash
+node "<skill-base-dir>/scripts/handoff.mjs" EVIDENCE.json
+node "<skill-base-dir>/scripts/handoff.mjs" REVIEWED-HANDOFF.json --validate
 ```
 
-默认扫描范围为 `development`：源码或开发配置修改、测试/构建、Git、开发命令以及明确的开发诉求会保留，旅行规划、生活问答、通用写作和媒体生成等非开发内容会过滤。只有明确需要排查完整会话范围时才使用 `--scope all`。
-
-## 输出与副作用
-
-- 默认：只在聊天中输出证据型工作总结。
-- 明确要求保存：可写出原始 `session-scan/v2` JSON。
-- 明确要求同步任务：把语义交给 `ai-obsidian:task-hub`。
-- 任务交接使用 `session-scan/handoff/v1`；日期未知写 `null`，不从扫描时间推断。
-- 不会直接修改 Obsidian 任务文件，也不会自动生成日报/周报或自动归档。
-
-## 证据原则
-
-- 模型声称“完成”不等于完成。
-- 文件修改证明已落地，不证明功能正确。
-- Commit 不单独证明已验证。
-- 只有与同一工作主线相关的成功测试、构建或验收，才能标记为已验证完成。
-- Claude thinking、Codex reasoning、DeepSeek Harness reasoning、pi thinking、系统注入和工具结果不会被当成用户诉求。
-
-详细流程见 [SKILL.md](SKILL.md)。
-交接字段见 [references/handoff-schema.md](references/handoff-schema.md)。
+构建器初始状态为 `needs_review`，由 AI 在目标匹配后评估；计划日期可空。字段见 [handoff-schema.md](references/handoff-schema.md)，完整流程见 [SKILL.md](SKILL.md)。
