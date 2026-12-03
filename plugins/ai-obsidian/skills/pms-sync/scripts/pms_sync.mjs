@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Node.js 20+, built-in modules only. Preview is read-only; apply needs explicit confirmation.
+// Node.js 20+, bundled rich-text dependencies. Preview is read-only; apply needs explicit confirmation.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
+import { collaborativeContent } from './richtext.mjs';
 
 const API_BASE = 'https://pms-ba.agent-auth.qihoo.net/api';
 const DEFAULT_CONFIG = path.join(os.homedir(), '.agent-forge/pms-sync/config.json');
@@ -376,7 +377,7 @@ export async function applyPlan(api, plan) {
     if (!current.is_edit) throw new Error('当前没有编辑权限。');
   } else if (!(await api.get('/project/info', { id: plan.project_id })).is_progress) throw new Error('当前没有新增权限。');
   if (plan.action === 'unchanged') return { status: 'unchanged', progress_id: plan.progress_id };
-  const payload = { project_id: plan.project_id, content: plan.content, type: 1, no_notice: 1 };
+  const payload = { project_id: plan.project_id, content: plan.content, content_yjs: collaborativeContent(plan.content), type: 1, no_notice: 1 };
   if (plan.file_ids.length) payload.file_ids = plan.file_ids;
   let progress = plan.progress_id;
   if (progress) { payload.id = progress; await api.post('/project/progress/edit', payload); }
