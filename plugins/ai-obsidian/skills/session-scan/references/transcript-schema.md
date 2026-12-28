@@ -2,7 +2,7 @@
 
 本参考定义 `scripts/scan_sessions.mjs` 的确定性解析契约。扫描器只提取证据，不判断业务任务是否真正完成。输出 schema 为 `session-scan/v2`。
 
-默认 `scan.scope = all`，收集三宿主的工作候选，AI 根据用户目标及实质推进筛选内容；需求、设计和普通文档不因缺少开发信号丢弃；AI 整理时排除调研、研究和工具选型，不纳入任务或日报。
+默认 `scan.scope = all`，收集五宿主的工作候选，AI 根据用户目标及实质推进筛选内容；需求、设计和普通文档不因缺少开发信号丢弃；AI 整理时排除调研、研究和工具选型，不纳入任务或日报。
 
 ## 目录发现
 
@@ -30,15 +30,33 @@
 
 只在 project 目录下直接、按文件名模式 `session[.v<N>].jsonl[.zstd]` 发现会话文件：DSH 会随格式演进给会话文件加版本号（如 `session.v4.jsonl.zstd`），同一 session 目录存在多个候选时取「版本号最高、同版本压缩优先」的一个。`.jsonl.zstd` 是标准 Zstandard 帧拼接（首帧只含 header 行，其后为追加帧）；读取时逐帧解压后合并为逻辑 JSONL。一个 root 只属于一种编码，发现时优先识别 `.jsonl.zstd`，否则回落到 `.jsonl`。
 
-CLI 默认发现三个支持宿主；`--host` 或显式路径可以限定范围。缺失的默认目录直接跳过。用户显式指定但不存在的目录属于参数错误。
+### WisCode
+
+```text
+~/.wiscode/codex-agents/sessions/YYYY/MM/DD/rollout-*.jsonl
+```
+
+递归发现 WisCode sessions root 下的 JSONL。rollout 行结构与 Codex 同构（`timestamp/type/payload`），按 `wiscode` 宿主解析并复用 Codex 的 metadata、消息与工具规范化。
+
+### Namiwork
+
+```text
+~/.namiwork/projects/<project-id>/sessions/<uid>/<session-uuid>.jsonl
+```
+
+会话按 project-id 和 uid 分层存放。项目名称从 `<projects-root>/<uid>/projects.json` 读取；缺失或损坏时回退 project-id。header 的 `cwd` 指向内置 nmcore 运行时（如 `.../bundled-nmcore/win32-x64`），不代表用户项目，因此不用于项目归类。
+
+CLI 默认发现五个支持宿主；`--host` 或显式路径可以限定范围。缺失的默认目录直接跳过。用户显式指定但不存在的目录属于参数错误。
 
 ## 会话标识
 
 - Claude Code：使用 envelope 顶层 `sessionId`。
 - Codex：优先使用重复 `session_meta.payload.session_id`，其次 `payload.id`，最后使用文件名中的 UUID。
+- WisCode：沿用 Codex 的 `session_meta` 元数据规则。
 - DeepSeek Harness：使用 header 行顶层 `id`。
+- Namiwork：使用 header `type=session` 的 `id`；缺失 header 时使用文件名去 `.jsonl` 作为回退，并保留首条消息。
 - 分组键为 `session_key = <host>:<session_id>`，不能只按裸 session ID 合并。
-- 每个 source 与 session 都保留 `host: claude | codex | dsh`。
+- 每个 source 与 session 都保留 `host: claude | codex | dsh | wiscode | namiwork`。
 - 使用 JSONL 行序保持单文件因果关系，不按 timestamp 重排。
 
 ## 本地日期
@@ -47,7 +65,7 @@ CLI 默认发现三个支持宿主；`--host` 或显式路径可以限定范围�
 
 当天返回的跨日工具结果纳入当天，动作上保留 `started_before_date`；可见 Assistant 内容只取当天片段，避免混入未来结论。
 
-将每条 ISO 8601 `timestamp` 转到指定时区，再比较本地日期；DeepSeek Harness 的 `time` 是整数毫秒 Unix epoch，直接当作 UTC 时刻转换。不要使用 UTC 日期、文件修改日期或会话开始日期代替逐条筛选。
+将每条 ISO 8601 `timestamp` 转到指定时区，再比较本地日期；DeepSeek Harness 的 `time` 与 Namiwork 回退使用的 `message.timestamp` 是整数毫秒 Unix epoch，直接当作 UTC 时刻转换。不要使用 UTC 日期、文件修改日期或会话开始日期代替逐条筛选。
 
 ## Claude Code 适配
 
@@ -108,6 +126,10 @@ Codex envelope 形如：
 
 `event_msg/patch_apply_end` 通过 `call_id` 与 custom call 关联。以 `success/status` 判定结果，按 `changes` map 生成文件修改证据；不能仅依赖 custom call 的 completed 状态。
 
+## WisCode 适配
+
+WisCode rollout 与 Codex envelope 同构，使用 `session_meta`、`response_item`、`event_msg`；`originator` 可为 `wiscode`。扫描器复用 Codex 的 metadata、消息去重、reasoning 隐藏、`function_call`/`custom_tool_call` 与 patch 证据规则，仅宿主标为 `wiscode`。
+
 ## DeepSeek Harness 适配
 
 DeepSeek Harness envelope 形如：
@@ -136,6 +158,20 @@ DeepSeek Harness envelope 形如：
 - 每个 `.jsonl.zstd` 是标准 Zstandard 帧拼接，首帧只含 header 行。读取时按帧魔数 `0xFD2FB528` 切分后逐帧 `zstdDecompressSync` 解压。
 - Node 运行时缺少 `node:zlib` 的 zstd 支持时，跳过该文件并报告 `dsh-zstd-unavailable`；未压缩的 `session.jsonl` 不受影响。
 
+## Namiwork 适配
+
+Namiwork envelope 形如：
+
+```json
+{"type":"message","timestamp":"...","message":{"role":"user|assistant|toolResult","content":[]}}
+```
+
+- 首行 `type=session` 提供会话 `id` 和 `sessionKey`；读取时消费 header，不产出消息。header 的 `cwd` 是 bundled nmcore 运行时路径，不作为项目路径；缺失 header 时按文件名回退 session id，且不丢弃首条 message。
+- 后续 `type=message` 的 `message.role=user` 是真实用户消息；`assistant` 是可见 Assistant 消息；`toolResult` 通过 `message.toolCallId` 与 `toolCall.id` 关联，`isError` 作为结果状态。
+- assistant content 的 `text` 输出为可见文本，`thinking` 只计数不输出正文，`toolCall` 映射为 `tool_use`（`arguments` 为输入），`task_guide` / `omitFromModelContext` 块忽略。
+- 时间优先使用外层 ISO `timestamp`；缺少时回退 `message.timestamp` 的 Unix 毫秒时间戳。
+- 项目分组使用 `<project-id>` 与 `projects.json` 名称，作为 `project_slug` 回退；不以 bundled `cwd` 归类。
+
 ## 结果状态
 
 - `success`：结构化状态明确成功，或输出明确显示 exit code 0。
@@ -149,6 +185,8 @@ DeepSeek Harness envelope 形如：
 ## 项目归类
 
 优先使用目标日期内的 session cwd，再使用工具 input 中的 `cwd/workdir`。Claude project slug 只作 fallback。外部文件修改进入 `external_path_evidence`，不自动创建新项目。
+
+Namiwork 的 bundled `cwd` 不参与归类；没有可用绝对路径时，使用 `projects.json` 提供的项目名作为 `slug:<项目名>` fallback。
 
 项目索引使用 `session_keys` 表达多宿主会话；`session_ids` 仅作兼容信息。
 同一会话的 `cwd`、`workdir` 和 `file_changes` 路径先按路径包含关系归一到最上层 canonical root，子目录不单独提升为项目。
@@ -170,7 +208,7 @@ DeepSeek Harness envelope 形如：
 - `tests`：识别测试、构建和 lint 命令及 exit code。
 - `commits`：只有实际 commit 命令才算提交动作。
 - `task_tracking`：记录任务状态，但 `proves_implementation=false`。
-- `subagents`：Claude Code 只输出 metadata；Codex 当前不递归合并子线程正文。
+- `subagents`：Claude Code 只输出 metadata；Codex、WisCode 和 Namiwork 当前不递归合并子线程正文。
 
 `git log`、`git show` 只证明观察到提交，不证明该会话创建了提交。
 

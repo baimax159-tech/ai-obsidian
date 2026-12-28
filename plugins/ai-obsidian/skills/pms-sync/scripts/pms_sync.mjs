@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
-import { collaborativeContent } from './richtext.mjs';
+import { collaborativeContent, responsiveTables } from './richtext.mjs';
 
 const API_BASE = 'https://pms-ba.agent-auth.qihoo.net/api';
 const DEFAULT_CONFIG = path.join(os.homedir(), '.agent-forge/pms-sync/config.json');
@@ -364,7 +364,7 @@ export async function buildPlan(api, url, kind, day, source, selected, edits = {
   if (rows.length > 1) throw new Error('本周存在多条项目进展，请先确认目标，不自动覆盖或删除。');
   const record = rows.length ? await api.get('/project/progress/info', { project_id: project, progress_id: rows[0].id }) : null;
   if (record ? !record.is_edit : !info.is_progress) throw new Error('没有新增或编辑该进展的权限。');
-  const content = kind === 'daily' ? replaceDay(record ? record.content : dailyTable(day), day, chosen) : weeklyHtml(report);
+  const content = responsiveTables(kind === 'daily' ? replaceDay(record ? record.content : dailyTable(day), day, chosen) : weeklyHtml(report));
   return { schema: 'pms-sync/v1', kind, date: day, week_start: weekStart(day), project_url: url, project_id: project, project_title: info.title,
     progress_id: record?.id ?? null, before: snapshot(record), action: record ? (record.content === content ? 'unchanged' : 'update') : 'create',
     selected_items: chosen, content, file_ids: (record?.all_files || []).map(file => file.id) };

@@ -10,7 +10,7 @@
 | **pms-sync** | `$ai-obsidian:pms-sync` | 将已有日报所选或编辑后的条目同步到 PMS 周表，周报同步到独立项目，每周一条 |
 | **opensource-research** | `$ai-obsidian:opensource-research` | 产出结构一致的中文开源调研报告 |
 | **vault-init** | `$ai-obsidian:vault-init` | 初始化 Obsidian 顶级知识库和聚合首页 |
-| **session-scan** | `$ai-obsidian:session-scan` | 扫描三宿主工作证据，整合已有任务与当天实际推进 |
+| **session-scan** | `$ai-obsidian:session-scan` | 扫描多宿主工作证据，整合已有任务与当天实际推进 |
 
 ## 安装
 

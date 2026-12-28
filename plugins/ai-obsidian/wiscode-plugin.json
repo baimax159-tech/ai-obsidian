@@ -1,0 +1,14 @@
+{
+  "name": "ai-obsidian",
+  "displayName": "Forge Obsidian",
+  "version": "3.4.3",
+  "description": "Obsidian workflow toolkit for vault setup, task management, reporting, PMS report sync, research, and multi-host session scanning.",
+  "skills": "./skills/",
+  "type": "claude-plugin",
+  "capabilities": [
+    "claude-plugin"
+  ],
+  "claudePlugin": {
+    "path": "."
+  }
+}

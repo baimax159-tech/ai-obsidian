@@ -1,6 +1,6 @@
 # Session Scan
 
-收集 Claude Code、Codex、DeepSeek Harness 的本地会话工作证据，支持编码、需求、设计、文档和排障。默认按北京时间自然日扫描三个可用来源，由 AI 整理实质推进。
+收集 Claude Code、Codex、DeepSeek Harness、WisCode、Namiwork 的本地会话工作证据，支持编码、需求、设计、文档和排障。默认按北京时间自然日扫描五个可用来源，由 AI 整理实质推进。
 
 ## 使用
 
@@ -16,7 +16,7 @@ $ai-obsidian:session-scan
 node "<skill-base-dir>/scripts/scan_sessions.mjs" --date YYYY-MM-DD
 ```
 
-默认三宿主、`+08:00`、`--scope all`；可用 `--host codex` 等限定来源，或显式指定对应会话根目录。缺失默认目录跳过，显式错误路径报错。DSH 压缩格式需要 Node 的 zstd 支持，缺失时报告诊断。
+默认五宿主、`+08:00`、`--scope all`；可用 `--host codex`、`--host wiscode`、`--host namiwork` 等限定来源，或显式指定对应会话根目录。缺失默认目录跳过，显式错误路径报错。DSH 压缩格式需要 Node 的 zstd 支持，缺失时报告诊断。Namiwork 项目名优先读取 `projects.json`，缺失时回退 project-id。
 
 脚本保留候选材料，AI 排除闲聊和无实际推进内容；需要兼容的纯开发筛选时可显式使用 `--scope development`。此前请求只用来理解跨日目标，不算当天产出。
 

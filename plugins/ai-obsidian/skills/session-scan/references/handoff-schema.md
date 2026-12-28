@@ -24,7 +24,7 @@
 | `start_date` | 首次明确相关证据日期或 null；匹配旧任务后保留已有日期 |
 | `planned_end_date` | 用户提供的计划完成日期，可 null |
 | `completed_date` | 目标实际达成日期；completed 时必填，不能拿扫描日猜 |
-| `source_session_keys` | claude:/codex:/dsh: 来源，可合并多个 |
+| `source_session_keys` | claude:/codex:/dsh:/wiscode:/namiwork: 来源，可合并多个 |
 | `context_requests` | 之前日期的请求，仅供理解目标，不是当天产出 |
 | `evidence` | 当天事实材料 |
 | `summary` | AI 整理的实际推进；不复制聊天长文 |

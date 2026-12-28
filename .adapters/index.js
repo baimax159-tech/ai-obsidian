@@ -1,21 +1,27 @@
 'use strict';
 
 const commonFields = ['name', 'version', 'description', 'author', 'homepage', 'repository', 'license', 'keywords'];
+
+function localCatalog(target, names) {
+  return {
+    name: target.marketplaceName,
+    interface: { displayName: target.marketplaceName },
+    plugins: names.map(name => ({ name, source: { source: 'local', path: `./plugins/${name}` }, policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' }, category: 'Productivity' })),
+  };
+}
+
 const adapters = {
   source: {
     manifest: 'plugin.json', marketplace: null, mcp: 'mcp.source.json', root: 'PLUGIN_ROOT',
+    nativeHosts: ['codex', 'claude'],
     plugin: meta => ({ ...meta }),
-    instructions: '共享插件源码同时提供 Claude Code 与 Codex 原生 Marketplace；其他宿主可按需生成本地适配包。',
+    instructions: '共享插件源码同时提供 Claude Code、Codex 与 WisCode 可直接识别的插件入口；其他宿主可按需生成本地适配包。',
     skill: (plugin, skill) => `${plugin}:${skill}`,
   },
   codex: {
     manifest: '.codex-plugin/plugin.json', marketplace: '.agents/plugins/marketplace.json', mcp: '.mcp.json', root: 'PLUGIN_ROOT',
     plugin: (meta, hasMcp) => ({ ...meta, skills: './skills/', ...(hasMcp ? { mcpServers: './.mcp.json' } : {}) }),
-    catalog: (target, names) => ({
-      name: target.marketplaceName,
-      interface: { displayName: target.marketplaceName },
-      plugins: names.map(name => ({ name, source: { source: 'local', path: `./plugins/${name}` }, policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' }, category: 'Productivity' })),
-    }),
+    catalog: localCatalog,
     install: (name, plugins) => ['codex plugin marketplace add .', ...plugins.map(plugin => `codex plugin add ${plugin}@${name}`)],
     skill: (plugin, skill) => `$${plugin}:${skill}`,
   },
@@ -46,6 +52,23 @@ const adapters = {
     }),
     install: (_name, plugins) => plugins.map(plugin => `agy plugin install ./plugins/${plugin}`),
     skill: (_plugin, skill) => `/${skill}`,
+  },
+  wiscode: {
+    manifest: 'wiscode-plugin.json', marketplace: '.agents/plugins/marketplace.json', mcp: '.mcp.claude.json', root: 'CLAUDE_PLUGIN_ROOT',
+    nativeHosts: ['codex', 'claude'],
+    plugin: meta => ({
+      name: meta.name,
+      ...(meta.interface?.displayName ? { displayName: meta.interface.displayName } : {}),
+      version: meta.version,
+      description: meta.description,
+      skills: './skills/',
+      type: 'claude-plugin',
+      capabilities: ['claude-plugin'],
+      claudePlugin: { path: '.' },
+    }),
+    catalog: localCatalog,
+    instructions: '在 WisCode 的插件管理或插件市场中选择添加本地插件市场，指向本目录（包含 .agents/plugins/marketplace.json），然后安装下列插件。',
+    skill: (plugin, skill) => `${plugin}:${skill}`,
   },
 };
 

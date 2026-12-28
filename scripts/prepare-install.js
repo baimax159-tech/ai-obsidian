@@ -5,7 +5,7 @@
 const fs = require('fs');
 const path = require('path');
 const { parseArgs } = require('util');
-const { adapters, pluginManifest, marketplace, mcpConfig } = require('../.adapters');
+const { adapters, pluginManifest, marketplace, mcpConfig, repositoryManifest } = require('../.adapters');
 const { check, pluginNames, walk } = require('./plugin-check');
 
 const readJson = file => JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -23,7 +23,7 @@ function removeChild(parent, target) {
 }
 
 function prepareInstall(root, host) {
-  if (!Object.hasOwn(adapters, host) || host === 'source') throw new Error('必须用 --host 指定 codex、claude、cursor 或 antigravity；不会根据 Shell 自动猜测。');
+  if (!Object.hasOwn(adapters, host) || host === 'source') throw new Error('必须用 --host 指定 codex、claude、cursor、antigravity 或 wiscode；不会根据 Shell 自动猜测。');
   const adapter = adapters[host];
   const descriptor = path.join(root, 'distribution.json');
   if (!fs.existsSync(descriptor)) throw new Error('请在已克隆的源码分发包中运行；缺少 distribution.json。');
@@ -48,12 +48,18 @@ function prepareInstall(root, host) {
     for (const name of names) {
       const source = path.join(root, 'plugins', name); const dest = path.join(staged, 'plugins', name);
       walk(source, (file, parts, entry) => {
-        if (!entry.isFile() || ['plugin.json', 'mcp.source.json', '.mcp.codex.json', '.mcp.claude.json'].includes(parts.join('/')) || /^\.(?:codex|claude)-plugin$/.test(parts[0])) return;
+        if (!entry.isFile() || ['plugin.json', 'wiscode-plugin.json', 'mcp.source.json', '.mcp.codex.json', '.mcp.claude.json'].includes(parts.join('/')) || /^\.(?:codex|claude)-plugin$/.test(parts[0])) return;
         const out = path.join(dest, ...parts); fs.mkdirSync(path.dirname(out), { recursive: true }); fs.copyFileSync(file, out);
       });
       const mcpFile = path.join(source, 'mcp.source.json'); const hasMcp = fs.existsSync(mcpFile);
-      writeJson(dest, adapter.manifest, pluginManifest(adapter, readJson(path.join(source, 'plugin.json')), hasMcp));
-      if (hasMcp) writeJson(dest, adapter.mcp, mcpConfig(adapter, readJson(mcpFile)));
+      const sharedMcp = hasMcp ? readJson(mcpFile) : null;
+      const sourceMeta = readJson(path.join(source, 'plugin.json'));
+      writeJson(dest, adapter.manifest, pluginManifest(adapter, sourceMeta, hasMcp));
+      if (hasMcp && !adapter.nativeHosts) writeJson(dest, adapter.mcp, mcpConfig(adapter, sharedMcp));
+      if (adapter.nativeHosts) for (const nativeHost of adapter.nativeHosts) {
+        writeJson(dest, adapters[nativeHost].manifest, repositoryManifest(nativeHost, sourceMeta, hasMcp));
+        if (sharedMcp) writeJson(dest, `.mcp.${nativeHost}.json`, mcpConfig(adapters[nativeHost], sharedMcp));
+      }
       for (const skill of fs.readdirSync(path.join(dest, 'skills'), { withFileTypes: true }).filter(entry => entry.isDirectory())) {
         lines.push(`| ${name} | ${skill.name} | \`${adapter.skill(name, skill.name)}\` |`);
       }
@@ -78,7 +84,7 @@ function prepareInstall(root, host) {
 if (require.main === module) {
   try {
     const { values } = parseArgs({ options: { host: { type: 'string' }, help: { type: 'boolean' } } });
-    if (values.help) console.log('node scripts/prepare-install.js --host codex|claude|cursor|antigravity\n只生成 dist/<host>/<分发包名>，之后按生成目录 README 安装。');
+    if (values.help) console.log('node scripts/prepare-install.js --host codex|claude|cursor|antigravity|wiscode\n只生成 dist/<host>/<分发包名>，之后按生成目录 README 安装。');
     else console.log(`生成完成：${prepareInstall(path.resolve(__dirname, '..'), values.host)}\n请按生成目录的 README.md 完成宿主安装；更新时 git pull 后重新执行同一命令。`);
   } catch (error) { console.error(error.message); process.exitCode = 1; }
 }

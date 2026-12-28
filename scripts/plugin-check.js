@@ -4,7 +4,7 @@
 const fs = require('fs');
 const path = require('path');
 const { isDeepStrictEqual } = require('util');
-const { adapters, marketplace, mcpConfig, repositoryHosts, repositoryManifest } = require('../.adapters');
+const { adapters, marketplace, mcpConfig, pluginManifest, repositoryHosts, repositoryManifest } = require('../.adapters');
 
 const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'target', 'build', 'test', 'tests', '__tests__']);
 const TEXT_EXT = new Set(['.md', '.json', '.mjs', '.js', '.cjs', '.txt', '.yml', '.yaml', '.sh', '.mts', '.ts']);
@@ -36,9 +36,16 @@ function check(root, adapter) {
   };
   if (!names.length) errors.push('plugins directory must contain at least one plugin');
   const repository = adapter === adapters.source;
-  const native = repository ? repositoryHosts.map(host => adapters[host]) : [];
+  const wiscode = adapter === adapters.wiscode;
+  const nativeHosts = adapter?.nativeHosts || [];
+  const native = nativeHosts.map(host => adapters[host]);
+  const allowedMarketplaces = new Set([adapter?.marketplace, ...(repository ? repositoryHosts.map(host => adapters[host].marketplace) : [])].filter(Boolean));
+  const reportedMarketplaces = new Set();
   for (const host of Object.values(adapters)) {
-    if (host !== adapter && !native.includes(host) && host.marketplace && fs.existsSync(path.join(root, host.marketplace))) errors.push(`unexpected marketplace: ${host.marketplace}`);
+    const file = host.marketplace;
+    if (!file || allowedMarketplaces.has(file) || reportedMarketplaces.has(file)) continue;
+    reportedMarketplaces.add(file);
+    if (fs.existsSync(path.join(root, file))) errors.push(`unexpected marketplace: ${file}`);
   }
   if (repository) for (const host of native) {
     const catalog = read(path.join(root, host.marketplace));
@@ -56,8 +63,10 @@ function check(root, adapter) {
   for (const name of names) {
     const plugin = path.join(root, 'plugins', name);
     const manifestName = adapter?.manifest || 'plugin.json';
+    const allowedManifests = new Set([manifestName, ...native.map(host => host.manifest)]);
+    if (repository) allowedManifests.add(adapters.wiscode.manifest);
     for (const file of new Set(Object.values(adapters).map(host => host.manifest))) {
-      if (file !== manifestName && !native.some(host => host.manifest === file) && fs.existsSync(path.join(plugin, file))) errors.push(`${name}: unexpected manifest ${file}`);
+      if (!allowedManifests.has(file) && fs.existsSync(path.join(plugin, file))) errors.push(`${name}: unexpected manifest ${file}`);
     }
     const manifest = read(path.join(plugin, manifestName));
     const skills = directories(path.join(plugin, 'skills'));
@@ -80,12 +89,14 @@ function check(root, adapter) {
           if (shared && config && !isDeepStrictEqual(config, mcpConfig(adapters[host], shared))) errors.push(`${name}: native ${host} MCP config differs from shared source`);
         } else if (fs.existsSync(file)) errors.push(`${name}: unexpected native MCP config ${host}`);
       }
+      const wiscodeManifest = read(path.join(plugin, adapters.wiscode.manifest));
+      if (manifest && wiscodeManifest && !isDeepStrictEqual(wiscodeManifest, pluginManifest(adapters.wiscode, manifest, hasMcp))) errors.push(`${name}: WisCode manifest differs from shared metadata`);
     }
     if (manifest) {
       if (manifest.name !== name) errors.push(`${name}: manifest name must match directory name`);
       if (!semver.test(manifest.version || '')) errors.push(`${name}: manifest version must use strict semver`);
       if (!text(manifest.description)) errors.push(`${name}: manifest description is required`);
-      if (adapter !== adapters.antigravity && !text(manifest.author?.name)) errors.push(`${name}: manifest author.name is required`);
+      if (![adapters.antigravity, adapters.wiscode].includes(adapter) && !text(manifest.author?.name)) errors.push(`${name}: manifest author.name is required`);
       if (!adapter || adapter === adapters.codex || repository) {
         for (const field of ['displayName', 'shortDescription', 'longDescription', 'developerName', 'category']) {
           if (!text(manifest.interface?.[field])) errors.push(`${name}: interface.${field} is required`);
@@ -102,6 +113,50 @@ function check(root, adapter) {
       if (adapter === adapters.antigravity && (!text(manifest.displayName) || manifest.skills !== './skills/' || !Array.isArray(manifest.suggestedPrompts))) {
         errors.push(`${name}: invalid Antigravity displayName or suggestedPrompts`);
       }
+      if (wiscode && (manifest.type !== 'claude-plugin' || !Array.isArray(manifest.capabilities) || !manifest.capabilities.includes('claude-plugin') || manifest.claudePlugin?.path !== '.')) {
+        errors.push(`${name}: invalid WisCode plugin declaration`);
+      }
+    }
+    if (wiscode) {
+      if (fs.existsSync(path.join(plugin, '.mcp.json'))) errors.push(`${name}: implicit .mcp.json would conflict with native host configurations`);
+      const claudeManifest = read(path.join(plugin, adapters.claude.manifest));
+      const codexManifest = read(path.join(plugin, adapters.codex.manifest));
+      if (claudeManifest && manifest) {
+        if (claudeManifest.name !== name || claudeManifest.version !== manifest.version || claudeManifest.description !== manifest.description) {
+          errors.push(`${name}: native claude manifest metadata differs from WisCode manifest`);
+        }
+        if (!text(claudeManifest.author?.name)) errors.push(`${name}: native claude manifest author.name is required`);
+        if (hasMcp && claudeManifest.mcpServers !== './.mcp.claude.json') errors.push(`${name}: native claude manifest must reference ./.mcp.claude.json`);
+        if (!hasMcp && claudeManifest.mcpServers !== undefined) errors.push(`${name}: native claude manifest must not declare MCP without an MCP config`);
+      }
+      if (codexManifest && manifest) {
+        if (codexManifest.name !== name || codexManifest.version !== manifest.version || codexManifest.description !== manifest.description) {
+          errors.push(`${name}: native codex manifest metadata differs from WisCode manifest`);
+        }
+        if (codexManifest.skills !== './skills/') errors.push(`${name}: native codex manifest must declare ./skills/`);
+        if (hasMcp && codexManifest.mcpServers !== './.mcp.codex.json') errors.push(`${name}: native codex manifest must reference ./.mcp.codex.json`);
+        if (!hasMcp && codexManifest.mcpServers !== undefined) errors.push(`${name}: native codex manifest must not declare MCP without an MCP config`);
+        const { capabilities, defaultPrompt } = codexManifest.interface || {};
+        if (!Array.isArray(capabilities) || !capabilities.length || !capabilities.every(text)) errors.push(`${name}: native codex manifest interface.capabilities is required`);
+        if (!Array.isArray(defaultPrompt) || !defaultPrompt.length || defaultPrompt.length > 3 || !defaultPrompt.every(prompt => text(prompt) && prompt.length <= 128)) {
+          errors.push(`${name}: native codex manifest interface.defaultPrompt must contain 1-3 non-empty prompts of at most 128 characters`);
+        }
+      }
+      const codexMcpFile = path.join(plugin, '.mcp.codex.json');
+      if (hasMcp) {
+        if (!fs.existsSync(codexMcpFile)) errors.push(`${name}: missing native codex MCP config`);
+        const claudeMcp = read(mcpFile);
+        const codexMcp = read(codexMcpFile);
+        if (claudeMcp && codexMcp) {
+          const toShared = value => typeof value === 'string' ? value.replaceAll('${CLAUDE_PLUGIN_ROOT}', '${PLUGIN_ROOT}') : value;
+          const shared = { mcpServers: Object.fromEntries(Object.entries(claudeMcp.mcpServers || {}).map(([key, server]) => [key, {
+            command: server.command,
+            args: (server.args || []).map(toShared),
+            ...(server.env ? { env: Object.fromEntries(Object.entries(server.env).map(([envKey, envValue]) => [envKey, toShared(envValue)])) } : {}),
+          }])) };
+          if (!isDeepStrictEqual(codexMcp, mcpConfig(adapters.codex, shared))) errors.push(`${name}: native codex MCP config differs from WisCode MCP config`);
+        }
+      } else if (fs.existsSync(codexMcpFile)) errors.push(`${name}: unexpected native codex MCP config`);
     }
     if (hasMcp) {
       const config = read(mcpFile);

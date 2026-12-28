@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/** Read Claude Code, Codex and DeepSeek Harness transcripts and emit evidence-oriented JSON. */
+/** Read Claude Code, Codex, DeepSeek Harness, WisCode and Namiwork transcripts and emit evidence-oriented JSON. */
 
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -130,16 +130,28 @@ const HARDWARE_RECOMMENDATION_TEXT = /(?:商品|链接|性价比|电脑|硬件|�
 const STRONG_DEVELOPMENT_ACTION_TEXT = /(?:修复|修改|实现|新增|重构|调试|排查|测试|构建|编译|迁移|提交|合并|发布|升级|开发|设计|技术方案|添加|删除|移除|重命名|编写(?:代码|脚本)|(?:写|改)代码|(?:写|改)脚本|运行(?:测试|命令)|部署(?:脚本|服务|应用|模块|环境|项目)|配置(?:开发|运行|测试|构建|服务|模块|脚本|项目|环境)|安装(?:依赖|软件|服务|模块|工具|环境))/iu;
 export const DEVELOPMENT_COMMAND = /(?:^|[\s;&|])(?:bash|bun|cargo|cmake|deno|docker|dotnet|eslint|git|go|golangci-lint|gradle|gradlew|java|javac|make|mvn|node|npm|npx|php|pnpm|powershell|prettier|psql|pwsh|py|pytest|python|ruby|sh|terraform|tsc|vite|vitest|webpack|yarn)(?:$|\s)/i;
 
+function namiText(content) {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .filter(isMapping)
+    .map((block) => typeof block.text === "string" ? block.text : "")
+    .filter(Boolean)
+    .join("\n");
+}
+
 const HELP = `usage: scan_sessions.mjs [-h] --date DATE [--timezone TIMEZONE_NAME]
                          [--claude-projects-root ROOT | --claude-session-root ROOT]
                          [--codex-sessions-root ROOT]
                          [--dsh-sessions-root ROOT]
+                         [--wiscode-sessions-root ROOT]
+                         [--namiwork-sessions-root ROOT]
                          [--host HOST]
                          [--scope {development,all}]
                          [--output OUTPUT] [--force]
                          [--max-text-chars MAX_TEXT_CHARS]
 
-Scan Claude Code, Codex and DeepSeek Harness transcripts for work evidence.
+Scan Claude Code, Codex, DeepSeek Harness, WisCode and Namiwork transcripts for work evidence.
 
 options:
   -h, --help            show this help message and exit
@@ -156,8 +168,14 @@ options:
   --dsh-sessions-root ROOT
                         DeepSeek Harness sessions root (usually ~/.dsh/sessions);
                         repeatable
-  --host HOST            Host to scan: codex, claude or dsh; repeatable.
-                         Defaults to all three; explicit roots select their hosts.
+  --wiscode-sessions-root ROOT
+                        WisCode sessions root (usually ~/.wiscode/codex-agents/sessions);
+                        repeatable and recursively scanned
+  --namiwork-sessions-root ROOT
+                        Namiwork projects root (usually ~/.namiwork/projects);
+                        repeatable; scans <project-id>/sessions/<uid>/*.jsonl
+  --host HOST            Host to scan: codex, claude, dsh, wiscode or namiwork;
+                         repeatable. Defaults to all five; explicit roots select their hosts.
   --scope {development,all}
                         Retain all work candidates (default), or explicitly select
                         development-related sessions only
@@ -170,7 +188,7 @@ options:
 
 export function buildParser() {
   return {
-    description: "Scan Claude Code, Codex and DeepSeek Harness transcripts for work evidence.",
+    description: "Scan Claude Code, Codex, DeepSeek Harness, WisCode and Namiwork transcripts for work evidence.",
     help: HELP,
     parseArgs,
   };
@@ -290,6 +308,21 @@ function discoverCodexFiles(discovered, root, sessionRoot) {
   }
 }
 
+function discoverWiscodeFiles(discovered, root, sessionRoot) {
+  for (const entry of sortedDirectoryEntries(root)) {
+    const candidate = path.join(root, entry.name);
+    if (entry.isDirectory()) {
+      discoverWiscodeFiles(discovered, candidate, sessionRoot);
+    } else if (entry.isFile() && entry.name.endsWith(".jsonl")) {
+      addTranscript(discovered, candidate, {
+        host: "wiscode",
+        sessionRoot,
+        sourceKind: "wiscode-sessions-root",
+      });
+    }
+  }
+}
+
 function dshSessionRank(name) {
   const match = DSH_SESSION_FILE_PATTERN.exec(name);
   const version = Number(match?.[1] ?? 0);
@@ -318,18 +351,75 @@ function discoverDshFiles(discovered, root) {
   }
 }
 
-export function discoverTranscripts(projectsRoots, sessionRoots, codexSessionsRoots, dshSessionsRoots, selectedHosts = null) {
+function readNamiworkProjectNames(root) {
+  const names = new Map();
+  for (const entry of sortedDirectoryEntries(root)) {
+    if (!entry.isDirectory()) continue;
+    const projectsFile = path.join(root, entry.name, "projects.json");
+    if (!fs.existsSync(projectsFile) || !fs.statSync(projectsFile).isFile()) continue;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(projectsFile, "utf8"));
+      if (!isMapping(parsed)) continue;
+      for (const [projectId, project] of Object.entries(parsed)) {
+        if (isMapping(project) && typeof project.name === "string" && project.name.trim()) {
+          names.set(projectId, project.name.trim());
+        }
+      }
+    } catch {
+      // Keep discovery resilient: a damaged projects.json falls back to the project id.
+    }
+  }
+  return names;
+}
+
+function discoverNamiworkFiles(discovered, root) {
+  // Namiwork layout: <root>/<project-id>/sessions/<uid>/<session-uuid>.jsonl with
+  // projects.json and session metadata alongside. Any JSONL session file is read;
+  // the parsing contract tolerates header-less message-only files.
+  const projectNames = readNamiworkProjectNames(root);
+  for (const projectEntry of sortedDirectoryEntries(root)) {
+    if (!projectEntry.isDirectory()) continue;
+    const projectDir = path.join(root, projectEntry.name);
+    const sessionsDir = path.join(projectDir, "sessions");
+    if (!fs.existsSync(sessionsDir) || !fs.statSync(sessionsDir).isDirectory()) continue;
+    for (const uidEntry of sortedDirectoryEntries(sessionsDir)) {
+      if (!uidEntry.isDirectory()) continue;
+      const uidDir = path.join(sessionsDir, uidEntry.name);
+      for (const fileEntry of sortedDirectoryEntries(uidDir)) {
+        if (!fileEntry.isFile() || !fileEntry.name.endsWith(".jsonl")) continue;
+        addTranscript(discovered, path.join(uidDir, fileEntry.name), {
+          host: "namiwork",
+          sessionRoot: projectDir,
+          projectSlug: projectNames.get(projectEntry.name) || projectEntry.name,
+          sourceKind: "namiwork-sessions-root",
+        });
+      }
+    }
+  }
+}
+
+export function discoverTranscripts(
+  projectsRoots,
+  sessionRoots,
+  codexSessionsRoots,
+  dshSessionsRoots,
+  selectedHosts = null,
+  wiscodeSessionsRoots = [],
+  namiworkSessionsRoots = [],
+) {
   const discovered = new Map();
   const explicitHostSelection = selectedHosts != null;
-  const hosts = explicitHostSelection ? new Set(selectedHosts) : new Set(["claude", "codex", "dsh"]);
-  const noExplicitRoots = (!projectsRoots || projectsRoots.length === 0)
-    && (!sessionRoots || sessionRoots.length === 0)
-    && (!codexSessionsRoots || codexSessionsRoots.length === 0)
-    && (!dshSessionsRoots || dshSessionsRoots.length === 0);
+  const allHosts = ["claude", "codex", "dsh", "wiscode", "namiwork"];
+  const hosts = explicitHostSelection ? new Set(selectedHosts) : new Set(allHosts);
+  const allRootParams = [...(projectsRoots || []), ...(sessionRoots || []), ...(codexSessionsRoots || []),
+    ...(dshSessionsRoots || []), ...(wiscodeSessionsRoots || []), ...(namiworkSessionsRoots || [])];
+  const noExplicitRoots = allRootParams.length === 0;
   if (noExplicitRoots || explicitHostSelection) {
     const defaultClaudeRoot = path.join(os.homedir(), ".claude", "projects");
     const defaultCodexRoot = path.join(os.homedir(), ".codex", "sessions");
     const defaultDshRoot = path.join(os.homedir(), ".dsh", "sessions");
+    const defaultWiscodeRoot = path.join(os.homedir(), ".wiscode", "codex-agents", "sessions");
+    const defaultNamiworkRoot = path.join(os.homedir(), ".namiwork", "projects");
     if (hosts.has("claude") && (!projectsRoots || projectsRoots.length === 0) && (!sessionRoots || sessionRoots.length === 0)) {
       projectsRoots = fs.existsSync(defaultClaudeRoot) ? [defaultClaudeRoot] : [];
     }
@@ -338,6 +428,12 @@ export function discoverTranscripts(projectsRoots, sessionRoots, codexSessionsRo
     }
     if (hosts.has("dsh") && (!dshSessionsRoots || dshSessionsRoots.length === 0)) {
       dshSessionsRoots = fs.existsSync(defaultDshRoot) ? [defaultDshRoot] : [];
+    }
+    if (hosts.has("wiscode") && (!wiscodeSessionsRoots || wiscodeSessionsRoots.length === 0)) {
+      wiscodeSessionsRoots = fs.existsSync(defaultWiscodeRoot) ? [defaultWiscodeRoot] : [];
+    }
+    if (hosts.has("namiwork") && (!namiworkSessionsRoots || namiworkSessionsRoots.length === 0)) {
+      namiworkSessionsRoots = fs.existsSync(defaultNamiworkRoot) ? [defaultNamiworkRoot] : [];
     }
   }
 
@@ -387,10 +483,34 @@ export function discoverTranscripts(projectsRoots, sessionRoots, codexSessionsRo
     discoverDshFiles(discovered, root);
   }
 
+  for (const rootValue of wiscodeSessionsRoots || []) {
+    const root = expandUser(String(rootValue));
+    if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) {
+      throw new Error(`WisCode sessions root does not exist: ${rootValue}`);
+    }
+    discoverWiscodeFiles(discovered, root, root);
+  }
+
+  for (const rootValue of namiworkSessionsRoots || []) {
+    const root = expandUser(String(rootValue));
+    if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) {
+      throw new Error(`Namiwork sessions root does not exist: ${rootValue}`);
+    }
+    discoverNamiworkFiles(discovered, root);
+  }
+
   return [...discovered.keys()].sort().map((key) => discovered.get(key));
 }
 
 export function parseTimestamp(value) {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    const parsed = new Date(value);
+    if (Number.isNaN(parsed.getTime())) return null;
+    Object.defineProperty(parsed, "microsecond", {
+      value: Math.round((((value % 1000) + 1000) % 1000) * 1000),
+    });
+    return parsed;
+  }
   if (typeof value !== "string" || value.length === 0) return null;
   let candidate = value;
   if (/Z$/i.test(candidate)) candidate = `${candidate.slice(0, -1)}+00:00`;
@@ -1036,6 +1156,102 @@ export function normalizeDshEnvelope(raw, sequence, meta) {
   return { type: "dsh_metadata", ...common };
 }
 
+export function normalizeNamiEnvelope(raw, sequence, meta) {
+  const common = {
+    sessionId: meta.sessionId,
+    cwd: meta.cwd ?? null,
+  };
+  if (raw?.type !== "message" || !isMapping(raw.message)) return { type: "nami_metadata", ...common };
+  const message = raw.message;
+  const role = message.role;
+  const blocks = Array.isArray(message.content) ? message.content.filter(isMapping) : [];
+  const content = [];
+  for (const block of blocks) {
+    if (block.omitFromModelContext === true) continue;
+    if (block.type === "text" && typeof block.text === "string") content.push({ type: "text", text: block.text });
+    else if (block.type === "thinking") content.push({ type: "thinking" });
+    else if (block.type === "toolCall" && typeof block.id === "string") {
+      content.push({
+        type: "tool_use",
+        id: block.id,
+        name: String(block.name || "nami_tool_call"),
+        input: isMapping(block.arguments) ? block.arguments : {},
+      });
+    }
+  }
+  if (role === "user") {
+    return {
+      type: "user",
+      origin: { kind: "human" },
+      uuid: typeof raw.id === "string" ? raw.id : `nami-user-${sequence}`,
+      message: { role: "user", content },
+      ...common,
+    };
+  }
+  if (role === "assistant") {
+    if (content.length === 0) return { type: "nami_metadata", ...common };
+    return {
+      type: "assistant",
+      message: {
+        id: typeof raw.id === "string" ? raw.id : `nami-assistant-${sequence}`,
+        role: "assistant",
+        content,
+      },
+      ...common,
+    };
+  }
+  if (role === "toolResult") {
+    const callId = typeof message.toolCallId === "string" ? message.toolCallId : null;
+    if (!callId) return { type: "nami_metadata", ...common };
+    const isError = message.isError === true;
+    return {
+      type: "user",
+      message: {
+        role: "user",
+        content: [{
+          type: "tool_result",
+          tool_use_id: callId,
+          content: namiText(message.content),
+          is_error: isError,
+        }],
+      },
+      resultStatus: isError ? "error" : "success",
+      ...common,
+    };
+  }
+  return { type: "nami_metadata", ...common };
+}
+
+function namiHeaderFromParsed(parsed, source, diagnostics) {
+  if (parsed.length === 0) {
+    diagnostics.push({ kind: "nami-empty", path: source.path });
+    return { header: null, hasHeader: false };
+  }
+  const first = parsed[0].envelope;
+  if (first?.type === "session" && typeof first.id === "string") {
+    return {
+      hasHeader: true,
+      header: {
+        sessionId: first.id,
+        // Namiwork records the bundled engine runtime in `cwd`, not the user's
+        // project directory. Project grouping comes from the project-id folder
+        // and its projects.json entry instead.
+        cwd: null,
+      },
+    };
+  }
+  // Older or truncated exports may start directly with message records; session
+  // id falls back to the transcript file stem in that case.
+  diagnostics.push({ kind: "nami-missing-header", path: source.path });
+  return {
+    hasHeader: false,
+    header: {
+      sessionId: path.basename(source.path, ".jsonl"),
+      cwd: null,
+    },
+  };
+}
+
 export function readRecords(source, timezone, maxText) {
   const records = [];
   const diagnostics = [];
@@ -1113,16 +1329,28 @@ export function readRecords(source, timezone, maxText) {
     return [records, diagnostics];
   }
 
+  let namiHeader = null;
+  if (host === "namiwork") {
+    const parsedHeader = namiHeaderFromParsed(parsed, source, diagnostics);
+    namiHeader = parsedHeader.header;
+    if (namiHeader === null) return [records, diagnostics];
+    // Skip the session header row; it only supplies session identity metadata.
+    if (parsedHeader.hasHeader) parsed.shift();
+  }
+
   const rawEnvelopes = parsed.map((item) => item.envelope);
-  const metadata = host === "codex" ? codexMetadata(rawEnvelopes, source.path) : null;
-  const responseMessages = host === "codex" ? codexResponseMessages(rawEnvelopes) : [];
+  const codexCompatible = host === "codex" || host === "wiscode";
+  const metadata = codexCompatible ? codexMetadata(rawEnvelopes, source.path) : null;
+  const responseMessages = codexCompatible ? codexResponseMessages(rawEnvelopes) : [];
   for (const item of parsed) {
     const raw = item.envelope;
     let envelope;
-    if (host === "codex") {
+    if (codexCompatible) {
       envelope = normalizeCodexEnvelope(raw, item.sequence, metadata, responseMessages);
     } else if (host === "dsh") {
       envelope = normalizeDshEnvelope(raw, item.sequence, dshHeader);
+    } else if (host === "namiwork") {
+      envelope = normalizeNamiEnvelope(raw, item.sequence, namiHeader);
     } else {
       envelope = raw;
     }
@@ -2139,6 +2367,8 @@ export function parseArgs(argv) {
     claude_session_root: [],
     codex_sessions_root: [],
     dsh_sessions_root: [],
+    wiscode_sessions_root: [],
+    namiwork_sessions_root: [],
     hosts: [],
     scope: "all",
     output: null,
@@ -2173,11 +2403,19 @@ export function parseArgs(argv) {
       let value;
       [value, index] = optionValue(argv, index, "--dsh-sessions-root");
       args.dsh_sessions_root.push(value);
+    } else if (option === "--wiscode-sessions-root") {
+      let value;
+      [value, index] = optionValue(argv, index, "--wiscode-sessions-root");
+      args.wiscode_sessions_root.push(value);
+    } else if (option === "--namiwork-sessions-root") {
+      let value;
+      [value, index] = optionValue(argv, index, "--namiwork-sessions-root");
+      args.namiwork_sessions_root.push(value);
     } else if (option === "--host") {
       let value;
       [value, index] = optionValue(argv, index, "--host");
-      if (!["claude", "codex", "dsh"].includes(value)) {
-        throw new Error(`argument --host: invalid choice: ${JSON.stringify(value)} (choose from 'claude', 'codex', 'dsh')`);
+      if (!["claude", "codex", "dsh", "wiscode", "namiwork"].includes(value)) {
+        throw new Error(`argument --host: invalid choice: ${JSON.stringify(value)} (choose from 'claude', 'codex', 'dsh', 'wiscode', 'namiwork')`);
       }
       args.hosts.push(value);
     } else if (option === "--scope") {
@@ -2214,7 +2452,9 @@ export function selectedHosts(args) {
   if (args.claude_projects_root.length > 0 || args.claude_session_root.length > 0) explicit.add("claude");
   if (args.codex_sessions_root.length > 0) explicit.add("codex");
   if (args.dsh_sessions_root.length > 0) explicit.add("dsh");
-  return explicit.size ? explicit : new Set(["claude", "codex", "dsh"]);
+  if (args.wiscode_sessions_root.length > 0) explicit.add("wiscode");
+  if (args.namiwork_sessions_root.length > 0) explicit.add("namiwork");
+  return explicit.size ? explicit : new Set(["claude", "codex", "dsh", "wiscode", "namiwork"]);
 }
 
 function printCliError(message) {
@@ -2222,6 +2462,8 @@ function printCliError(message) {
   process.stderr.write("                         [--claude-projects-root ROOT | --claude-session-root ROOT]\n");
   process.stderr.write("                         [--codex-sessions-root ROOT]\n");
   process.stderr.write("                         [--dsh-sessions-root ROOT]\n");
+  process.stderr.write("                         [--wiscode-sessions-root ROOT]\n");
+  process.stderr.write("                         [--namiwork-sessions-root ROOT]\n");
   process.stderr.write("                         [--host HOST]\n");
   process.stderr.write("                         [--scope {development,all}]\n");
   process.stderr.write("                         [--output OUTPUT] [--force]\n");
@@ -2244,6 +2486,8 @@ export function main(argv = process.argv.slice(2)) {
       ["claude", args.claude_projects_root.length > 0 || args.claude_session_root.length > 0],
       ["codex", args.codex_sessions_root.length > 0],
       ["dsh", args.dsh_sessions_root.length > 0],
+      ["wiscode", args.wiscode_sessions_root.length > 0],
+      ["namiwork", args.namiwork_sessions_root.length > 0],
     ];
     for (const [host, hasRoot] of explicitRootHosts) {
       if (hasRoot && !hosts.has(host)) throw new Error(`explicit ${host} root requires --host ${host}`);
@@ -2254,6 +2498,8 @@ export function main(argv = process.argv.slice(2)) {
       hosts.has("codex") ? args.codex_sessions_root : [],
       hosts.has("dsh") ? args.dsh_sessions_root : [],
       hosts,
+      hosts.has("wiscode") ? args.wiscode_sessions_root : [],
+      hosts.has("namiwork") ? args.namiwork_sessions_root : [],
     );
     const document = buildDocument(
       sources,

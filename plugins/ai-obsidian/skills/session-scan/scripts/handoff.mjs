@@ -234,7 +234,7 @@ export function validateHandoff(value) {
         add(errors, isDate(workstream[field]), `${prefix}.${field} must be YYYY-MM-DD or null`);
       }
       add(errors, Array.isArray(workstream.source_session_keys) && workstream.source_session_keys.length > 0
-        && workstream.source_session_keys.every((key) => typeof key === "string" && /^(claude|codex|dsh):.+$/.test(key)), `${prefix}.source_session_keys is required`);
+        && workstream.source_session_keys.every((key) => typeof key === "string" && /^(claude|codex|dsh|wiscode|namiwork):.+$/.test(key)), `${prefix}.source_session_keys is required`);
       add(errors, workstream.evidence && typeof workstream.evidence === "object" && !Array.isArray(workstream.evidence), `${prefix}.evidence must be an object`);
       for (const field of ["human_requests", "decisions", "file_changes", "tests", "commits", "assistant_messages", "tool_actions"]) {
         add(errors, Array.isArray(workstream.evidence?.[field]), `${prefix}.evidence.${field} must be an array`);

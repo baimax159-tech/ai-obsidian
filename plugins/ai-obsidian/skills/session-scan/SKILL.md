@@ -1,6 +1,6 @@
 ---
 name: session-scan
-description: 扫描 Claude Code、Codex、DeepSeek Harness 的本地 AI 会话，按日期收集开发、需求、设计、文档和排障工作证据，按项目整理实际推进。用户要求扫描工作记录、整理今日工作、从 AI 会话同步 Obsidian 任务或生成日报时使用。
+description: 扫描 Claude Code、Codex、DeepSeek Harness、WisCode、Namiwork 的本地 AI 会话，按日期收集开发、需求、设计、文档和排障工作证据，按项目整理实际推进。用户要求扫描工作记录、整理今日工作、从 AI 会话同步 Obsidian 任务或生成日报时使用。
 allowed-tools: Read, Bash, Skill, AskUserQuestion
 metadata:
   author: project
@@ -14,7 +14,7 @@ metadata:
 ## 1. 日期、来源和范围
 
 - 默认当前北京时间自然日，`--timezone +08:00`；用户指定日期或时区优先。按逐条时间戳筛选，不按文件修改时间。
-- 默认发现本机 Claude Code、Codex、DeepSeek Harness 三个来源，不存在的默认目录跳过并报告；显式路径不存在时报错。用户指定宿主/路径时只扫描指定范围。
+- 默认发现本机 Claude Code、Codex、DeepSeek Harness、WisCode、Namiwork 五个来源，不存在的默认目录跳过并报告；显式路径不存在时报错。用户指定宿主/路径时只扫描指定范围。
 - 默认 `--scope all` 保留工作候选材料，由 AI 根据实际内容筛选；不能用开发关键词提前删掉需求、设计、普通文档或排障产出。`development` 仅作用户明确要求的兼容筛选。
 - 排除调研、研究、工具选型、闲聊、生活问答、重复指令和无实质推进内容。需求与设计讨论可按实际决策纳入；混合会话只保留符合范围的实施或交付进展，不把调研部分带入任务和日报。
 - 只有当前用户要求时才保存原始 JSON；默认读取 stdout，避免把原始会话写入任务库。
@@ -25,9 +25,11 @@ metadata:
 ~/.claude/projects
 ~/.codex/sessions
 ~/.dsh/sessions
+~/.wiscode/codex-agents/sessions
+~/.namiwork/projects
 ```
 
-Claude 只读项目目录根级主会话；Codex 递归扫描 sessions，默认不含 archived_sessions；DSH 读取版本化 session JSONL/zstd。文件发现和规范化见 `references/transcript-schema.md`。
+Claude 只读项目目录根级主会话；Codex 递归扫描 sessions，默认不含 archived_sessions；DSH 读取版本化 session JSONL/zstd；WisCode 递归读取 Codex-compatible rollout；Namiwork 读取 `<project-id>/sessions/<uid>/*.jsonl`，并结合 `projects.json` 还原项目名。文件发现和规范化见 `references/transcript-schema.md`。
 
 ## 2. 运行只读扫描
 
@@ -37,14 +39,15 @@ Claude 只读项目目录根级主会话；Codex 递归扫描 sessions，默认�
 node "<skill-base-dir>/scripts/scan_sessions.mjs" --date YYYY-MM-DD
 ```
 
-默认三宿主、北京时间、全候选范围。可按需限定：
+默认五宿主、北京时间、全候选范围。可按需限定：
 
 ```bash
 node "<skill-base-dir>/scripts/scan_sessions.mjs" --date YYYY-MM-DD --host codex --host claude
 node "<skill-base-dir>/scripts/scan_sessions.mjs" --date YYYY-MM-DD --dsh-sessions-root "<会话根目录>"
+node "<skill-base-dir>/scripts/scan_sessions.mjs" --date YYYY-MM-DD --host wiscode --host namiwork
 ```
 
-路径选项为 `--claude-projects-root` 或 `--claude-session-root`、`--codex-sessions-root`、`--dsh-sessions-root`；旧 `--projects-root` / `--session-root` 仍表示 Claude。
+路径选项为 `--claude-projects-root` 或 `--claude-session-root`、`--codex-sessions-root`、`--dsh-sessions-root`、`--wiscode-sessions-root`、`--namiwork-sessions-root`；旧 `--projects-root` / `--session-root` 仍表示 Claude。
 
 保存证据需用户指定 `--output <path>`；存在文件需取得覆盖确认后才用 `--force`。输出不得覆盖任何 transcript。扫描器会脱敏，不能回显凭据或隐藏推理。
 
@@ -90,7 +93,7 @@ node "<skill-base-dir>/scripts/handoff.mjs" REVIEWED-HANDOFF.json --validate
 
 ## 资源
 
-- `scripts/scan_sessions.mjs`：三宿主只读扫描，输出 `session-scan/v2`。
+- `scripts/scan_sessions.mjs`：五宿主只读扫描，输出 `session-scan/v2`。
 - `scripts/handoff.mjs`：构建与校验 `session-scan/handoff/v2`。
 - `references/transcript-schema.md`：来源、时间、去重及规范化。
 - `references/handoff-schema.md`：字段与 AI 评估要求。
