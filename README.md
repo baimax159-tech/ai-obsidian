@@ -7,7 +7,7 @@ Claude Code、Codex 与 WisCode 使用同一仓库；Skill、脚本及资源只�
 
 | 插件 | 版本 | 说明 |
 | --- | --- | --- |
-| `ai-obsidian` | `3.4.3` | Obsidian workflow toolkit for vault setup, task management, reporting, PMS report sync, research, and multi-host session scanning. |
+| `ai-obsidian` | `3.4.4` | Obsidian workflow toolkit for vault setup, task management, reporting, PMS report sync, research, and multi-host session scanning. |
 
 ## 安装
 
